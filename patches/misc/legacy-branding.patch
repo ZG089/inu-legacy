@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZG089 <159061718+ZG089@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 18:02:29 +0000
+Subject: legacy: invert default app icon and retain original as Inugram
+
+---
+ TMessagesProj/src/main/AndroidManifest.xml       | 16 ++++++++++++++++
+ .../org/telegram/ui/LauncherIconController.java  |  3 ++-
+ .../main/res/mipmap-anydpi-v26/ic_launcher.xml   |  4 ++--
+ .../mipmap-anydpi-v26/ic_launcher_inugram.xml    |  6 ++++++
+ .../ic_launcher_inugram_round.xml                |  6 ++++++
+ .../res/mipmap-anydpi-v26/ic_launcher_round.xml  |  4 ++--
+ 6 files changed, 34 insertions(+), 5 deletions(-)
+ create mode 100644 TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_inugram.xml
+ create mode 100644 TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_inugram_round.xml
+
+diff --git a/TMessagesProj/src/main/AndroidManifest.xml b/TMessagesProj/src/main/AndroidManifest.xml
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/AndroidManifest.xml
++++ b/TMessagesProj/src/main/AndroidManifest.xml
+@@ -136,6 +136,22 @@
+             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+         </activity-alias>
+ 
++        <activity-alias
++            android:enabled="false"
++            android:name="org.telegram.messenger.InugramIcon"
++            android:targetActivity="org.telegram.ui.LaunchActivity"
++            android:icon="@mipmap/ic_launcher_inugram"
++            android:roundIcon="@mipmap/ic_launcher_inugram_round"
++            android:exported="true">
++
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
++                <category android:name="android.intent.category.MULTIWINDOW_LAUNCHER" />
++            </intent-filter>
++            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
++        </activity-alias>
++
+         <activity-alias
+             android:enabled="false"
+             android:name="org.telegram.messenger.StockIcon"
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LauncherIconController.java b/TMessagesProj/src/main/java/org/telegram/ui/LauncherIconController.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LauncherIconController.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LauncherIconController.java
+@@ -35,7 +35,8 @@ public class LauncherIconController {
+     }
+ 
+     public enum LauncherIcon {
+-        DEFAULT("DefaultIcon", R.drawable.icon_background_inu, R.drawable.icon_foreground_inu, R.string.AppIconDefault),
++        DEFAULT("DefaultIcon", R.drawable.icon_background_default, R.drawable.icon_foreground_default, R.string.AppIconDefault),
++        INUGRAM("InugramIcon", R.drawable.icon_background_inu, R.drawable.icon_foreground_inu, R.string.InuAppIconInugram),
+         STOCK("StockIcon", R.drawable.icon_background_sa, R.mipmap.icon_foreground_sa, R.string.InuAppIconStock),
+         VINTAGE("VintageIcon", R.drawable.icon_6_background_sa, R.mipmap.icon_6_foreground_sa, R.string.AppIconVintage),
+         AQUA("AquaIcon", R.drawable.icon_4_background_sa, R.mipmap.icon_foreground_sa, R.string.AppIconAqua),
+diff --git a/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher.xml b/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
++++ b/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+-    <background android:drawable="@drawable/icon_background_inu" />
+-    <foreground android:drawable="@drawable/icon_foreground_inu" />
++    <background android:drawable="@drawable/icon_background_default" />
++    <foreground android:drawable="@drawable/icon_foreground_default" />
+     <monochrome android:drawable="@drawable/icon_plane_inu" />
+ </adaptive-icon>
+\ No newline at end of file
+diff --git a/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_inugram.xml b/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_inugram.xml
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_inugram.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@drawable/icon_background_inu" />
++    <foreground android:drawable="@drawable/icon_foreground_inu" />
++    <monochrome android:drawable="@drawable/icon_plane_inu" />
++</adaptive-icon>
+diff --git a/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_inugram_round.xml b/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_inugram_round.xml
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_inugram_round.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@drawable/icon_background_inu" />
++    <foreground android:drawable="@drawable/icon_foreground_inu_round" />
++    <monochrome android:drawable="@drawable/icon_plane_inu" />
++</adaptive-icon>
+diff --git a/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml b/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
++++ b/TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+-    <background android:drawable="@drawable/icon_background_inu" />
+-    <foreground android:drawable="@drawable/icon_foreground_inu_round" />
++    <background android:drawable="@drawable/icon_background_default" />
++    <foreground android:drawable="@drawable/icon_foreground_default_round" />
+     <monochrome android:drawable="@drawable/icon_plane_inu" />
+ </adaptive-icon>
