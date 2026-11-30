@@ -475,3 +475,5 @@ bugfix/preview-stale-insets.patch
 bugfix/spoiler-emoji-reveal.patch
 bugfix/iv-emoji-loaded.patch
 bugfix/folder-limit-config.patch
+misc/legacy-branding.patch
+misc/legacy-settings-icon.patch
