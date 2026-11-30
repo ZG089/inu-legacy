@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZG089 <159061718+ZG089@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 18:02:40 +0000
+Subject: legacy: use white background for Inugram settings icon
+
+---
+ .../src/main/java/org/telegram/ui/SettingsActivity.java         | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+@@ -804,7 +804,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
+         }
+ 
+         if (!desu.inugram.helpers.security.ParanoiaHelper.shouldHideSettings()) {
+-            items.add(SettingCell.Factory.of(99, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.icon_settings_inu, getString(R.string.InuSettings), getString(R.string.InuSettingsInfo)));
++            items.add(SettingCell.Factory.of(99, 0xFFFFFFFF, 0xFFFFFFFF, R.drawable.icon_settings_inu, getString(R.string.InuSettings), getString(R.string.InuSettingsInfo)));
+             items.add(UItem.asShadow(null));
+         }
+ 
