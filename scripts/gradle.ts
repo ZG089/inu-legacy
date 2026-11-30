@@ -7,8 +7,16 @@ import { rootDir, worktreeDir } from './config.js'
 import { step } from './lib.js'
 
 const args = process.argv.slice(2)
-const pluginless = args[0] === '--pluginless'
-if (pluginless) args.shift()
+let pluginless = false
+let armv7 = false
+while (args[0] === '--pluginless' || args[0] === '--armv7') {
+  if (args[0] === '--pluginless') pluginless = true
+  else armv7 = true
+  args.shift()
+}
+if (armv7) {
+  args.unshift('-I', join(rootDir, 'legacy/armv7.init.gradle'))
+}
 
 const cwd = pluginless ? join(rootDir, 'worktree-pluginless') : worktreeDir
 mkdirSync(join(cwd, '.gradle'), { recursive: true })
