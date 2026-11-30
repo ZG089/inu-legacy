@@ -524,3 +524,5 @@ bugfix/story-leaks.patch
 bugfix/tgnet-native-leaks.patch
 bugfix/jni-native-leaks.patch
 bugfix/webm-encoder-leaks.patch
+misc/legacy-branding.patch
+misc/legacy-settings-icon.patch
