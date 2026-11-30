@@ -602,6 +602,9 @@
     <string name="InuShowPinnedPanel">Sabitlenmiş mesajları göster</string>
     <string name="InuShowFilteredMessages">Gizli mesajları göster</string>
     <string name="InuHideFilteredMessages">Gizli mesajları gizle</string>
+    <string name="InuAppIconInugram">Inugram</string>
+    <string name="InuChangelogFork">Fork Değişiklikleri</string>
+    <string name="InuChangelogUpstream">Yukarı Akış</string>
     <string name="InuAppIconStock">Varsayılan</string>
     <string name="InuAppIconLicenseInugram">Yer tutucu simge, daha iyisini katkıda bulunmaktan çekinmeyin</string>
     <string name="InuAppIconLicenseTelegram">Simge **Telegram** tarafından yapılmıştır. Tüm hakları saklıdır.</string>
@@ -612,6 +615,9 @@
     <string name="InuAboutChannel">Güncelleme kanalı</string>
     <string name="InuUpdates">Güncellemeler</string>
     <string name="InuUpdatesEnabled">Güncellemeleri otomatik denetle</string>
+    <string name="InuUpdateChannel">Güncelleme kanalı</string>
+    <string name="InuUpdateChannelCI">CI</string>
+    <string name="InuUpdateChannelRelease">Sürümler</string>
     <string name="InuUpdateCheckNow">Şimdi denetle</string>
     <string name="InuUpdateBuildFullInfo">Tam sürümü kullanıyorsunuz. **Eklentisiz sürüme geç >**</string>
     <string name="InuUpdateBuildPluginlessInfo">Eklentisiz sürümü kullanıyorsunuz. **Tam sürüme geç >**</string>
