@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import androidx.core.content.edit
 import desu.inugram.InuConfig
 import org.telegram.messenger.AndroidUtilities
+import org.telegram.messenger.ApplicationLoader
 import org.telegram.messenger.MessagesController
 import org.telegram.messenger.NotificationCenter
 import org.telegram.messenger.SharedConfig
@@ -18,19 +19,35 @@ object ProxyVpnHelper {
     private var applying = false
 
     fun init(context: Context) {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        connectivityManager = cm
+        if (!InuConfig.AUTO_DISABLE_PROXY_ON_VPN.value && !InuConfig.PROXY_SUPPRESSED_BY_VPN.value) return
+        ensureRegistered(context)
+        reconcile()
+    }
+
+    private fun ensureRegistered(context: Context?) {
+        if (networkCallback != null || context == null) return
+        val cm = connectivityManager ?: (context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return).also {
+            connectivityManager = it
+        }
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = reconcile()
             override fun onLost(network: Network) = reconcile()
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = reconcile()
         }
-        networkCallback = callback
         try {
             cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
         } catch (_: Throwable) {
         }
-        reconcile()
+    }
+
+    private fun unregister() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            connectivityManager?.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
     }
 
     fun reconcile() {
@@ -41,8 +58,10 @@ object ProxyVpnHelper {
         if (applying) return
         if (!InuConfig.AUTO_DISABLE_PROXY_ON_VPN.value) {
             if (InuConfig.PROXY_SUPPRESSED_BY_VPN.value) restoreProxy()
+            unregister()
             return
         }
+        ensureRegistered(ApplicationLoader.applicationContext)
         if (isVpnActive()) {
             if (SharedConfig.isProxyEnabled()) suppressProxy()
         } else if (InuConfig.PROXY_SUPPRESSED_BY_VPN.value) {

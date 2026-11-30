@@ -98,20 +98,41 @@ object WebPreviewHelper {
         runCatching { AndroidUtilities.WEB_URL.matcher(text).find() }.getOrDefault(false) ||
             (text as? Spanned)?.getSpans(0, text.length, URLSpanReplacement::class.java)?.isNotEmpty() == true
 
+    private data class CompiledReplacement(val regex: Regex?, val replacement: String)
+
+    @Volatile
+    private var cachedRawConfig: String? = null
+
+    @Volatile
+    private var cachedCompiled: List<CompiledReplacement> = emptyList()
+
+    private fun getCompiledReplacements(): List<CompiledReplacement> {
+        val raw = InuConfig.WEB_PREVIEW_REPLACEMENTS.value
+        val existingKey = cachedRawConfig
+        if (existingKey == raw) return cachedCompiled
+        val list = load()
+        val compiled = list.map { r ->
+            val regex = try {
+                Regex("(?<=https?://|\\s|^)" + r.pattern)
+            } catch (_: Exception) {
+                null
+            }
+            CompiledReplacement(regex, r.replacement)
+        }
+        cachedCompiled = compiled
+        cachedRawConfig = raw
+        return compiled
+    }
+
     @JvmStatic
     fun applyReplacements(url: String): String {
         if (!InuConfig.WEB_PREVIEW_REPLACEMENTS_ENABLED.value) return url
-        val replacements = load()
-        for (r in replacements) {
-            try {
-                val regex = Regex("(?<=https?://|\\s|^)" + r.pattern)
-                if (regex.containsMatchIn(url)) {
-                    val newUrl = regex.replaceFirst(url, r.replacement)
-                    Log.d("WebPreviewHelper", "replacing url: $url -> $newUrl")
-                    return newUrl
-                }
-            } catch (_: Exception) {
-                // skip invalid regexes
+        for (r in getCompiledReplacements()) {
+            val regex = r.regex ?: continue
+            if (regex.containsMatchIn(url)) {
+                val newUrl = regex.replaceFirst(url, r.replacement)
+                Log.d("WebPreviewHelper", "replacing url: $url -> $newUrl")
+                return newUrl
             }
         }
         Log.d("WebPreviewHelper", "not replacing url: $url")

@@ -495,3 +495,5 @@ bugfix/about-ripple-origin.patch
 bugfix/scheduled-overwrites-history.patch
 misc/legacy-branding.patch
 misc/legacy-settings-icon.patch
+bugfix/stickers-and-bitmaps-cache-leaks.patch
+bugfix/reactions-memory-leaks.patch
