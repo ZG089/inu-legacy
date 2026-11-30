@@ -1,0 +1,204 @@
+name: legacy
+
+# Fork-owned: upstream has no such file, so syncing teidesu/inugram never conflicts with it.
+# Runs armeabi-v7a and arm64-v8a pipelines independently via legacy-arch.yml:
+# each arch posts its builds to TELEGRAM_BUILDS_CHAT_ID as soon as ready and stores its link;
+# once all arches finish, release publishes to GitHub Releases (when requested) and notify posts the summary to TELEGRAM_CHAT_ID.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - changelogs/**
+      - sdk/**
+      - src/test/**
+      - src/profile/**
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a release when the build succeeds
+        type: boolean
+        default: false
+      release_tag:
+        description: Optional custom release tag (e.g. v13.2.2-56-legacy)
+        type: string
+        default: ''
+      base_sha:
+        description: List the commits since this sha in the Telegram post (sync-upstream sets it)
+        type: string
+        default: ''
+      abi:
+        description: Target ABI(s) to build
+        type: choice
+        default: all
+        options:
+          - all
+          - armeabi-v7a
+          - arm64-v8a
+
+concurrency:
+  group: legacy-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions: {}
+
+jobs:
+  prepare:
+    if: "!contains(github.event.head_commit.message, '[skip build]')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - id: targets
+        env:
+          TARGET_ABI: ${{ inputs.abi || 'all' }}
+        run: |
+          v7='{"abi":"armeabi-v7a","rust_target":"armv7-linux-androideabi"}'
+          v8='{"abi":"arm64-v8a","rust_target":"aarch64-linux-android"}'
+          case "$TARGET_ABI" in
+            armeabi-v7a) echo "matrix=[$v7]" >> "$GITHUB_OUTPUT" ;;
+            arm64-v8a)   echo "matrix=[$v8]" >> "$GITHUB_OUTPUT" ;;
+            *)           echo "matrix=[$v7,$v8]" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  arch:
+    name: ${{ matrix.abi }}
+    needs: prepare
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    uses: ./.github/workflows/legacy-arch.yml
+    with:
+      abi: ${{ matrix.abi }}
+      rust_target: ${{ matrix.rust_target }}
+    secrets: inherit
+
+  release:
+    needs: [prepare, arch]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (inputs.release || inputs.release_tag != '') && needs.arch.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          sparse-checkout: changelogs
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: legacy-signed-*
+          merge-multiple: true
+          path: signed
+
+      - name: verify expected apks
+        env:
+          TARGET_ABI: ${{ inputs.abi || 'all' }}
+        run: |
+          expected_abis=(armeabi-v7a arm64-v8a)
+          [ "$TARGET_ABI" = all ] || expected_abis=("$TARGET_ABI")
+          for abi in "${expected_abis[@]}"; do
+            full_count=$(find signed -maxdepth 1 -name "*-${abi}.apk" ! -name '*-pluginless-*' | wc -l)
+            pluginless_count=$(find signed -maxdepth 1 -name "*-pluginless-${abi}.apk" | wc -l)
+            [ "$full_count" = 1 ] || { echo "::error::expected 1 full signed APK for $abi, found $full_count"; exit 1; }
+            [ "$pluginless_count" = 1 ] || { echo "::error::expected 1 pluginless signed APK for $abi, found $pluginless_count"; exit 1; }
+          done
+
+      - name: publish release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${{ inputs.release_tag }}"
+          if [ -z "$tag" ]; then
+            first_apk=$(find signed -maxdepth 1 -name '*.apk' | head -1)
+            ver=$(basename "$first_apk" | sed -E 's/inugram-legacy-([0-9.]+)-.*/\1/')
+            tag="v$ver-legacy.${{ github.run_number }}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          notes=(--generate-notes)
+          build_num=$(echo "$tag" | sed -E 's/.*-([0-9]+)-legacy$/\1/; s/.*\.([0-9]+)$/\1/; s/.*-([0-9]+)$/\1/')
+          if [ -n "$build_num" ] && [ -s "changelogs/${build_num}.md" ]; then
+            notes=(--notes-file "changelogs/${build_num}.md")
+          fi
+
+          if target=$(gh release view "$tag" --json targetCommitish --jq .targetCommitish 2>/dev/null); then
+            if [ "$target" != "$GITHUB_SHA" ]; then
+              echo "::error::release $tag already exists for $target; re-run the run that created it instead"
+              exit 1
+            fi
+            gh release upload "$tag" signed/*.apk --clobber
+          else
+            gh release create "$tag" signed/*.apk --target "$GITHUB_SHA" --title "$tag" "${notes[@]}"
+          fi
+
+  # posts the main channel summary after all arch workflows and release complete
+  notify:
+    needs: [prepare, arch, release]
+    if: ${{ !cancelled() && needs.prepare.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: legacy-posted-*
+          merge-multiple: true
+          path: posted-meta
+        continue-on-error: true
+
+      - name: post summary to main telegram channel
+        env:
+          POST_MODE: main
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID || '-1004364828439' }}
+          TELEGRAM_BUILDS_CHAT_ID: ${{ vars.TELEGRAM_BUILDS_CHAT_ID || '-1005848763124' }}
+          MTPROTO_SESSION: ${{ secrets.MTPROTO_SESSION }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          FALLBACK_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
+          RELEASE_REQUESTED: ${{ inputs.release || inputs.release_tag != '' }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          TARGET_ABI: ${{ inputs.abi || 'all' }}
+          POSTED_META_DIR: posted-meta
+        run: pnpm exec tsx legacy/telegram-notify.ts
+
+      - name: delete CI artifacts
+        if: always() && needs.release.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          artifact_ids=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' 2>/dev/null || true)
+          for id in $artifact_ids; do
+            echo "Deleting artifact $id..."
+            gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id" || true
+          done

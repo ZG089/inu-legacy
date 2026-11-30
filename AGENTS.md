@@ -111,6 +111,35 @@ Stage only explicit paths of tracked files (`git add -f <file>` after resolving 
 conflict); never `git add -A`/`git add .` or a directory. Never `stg undo --hard`,
 `stg reset --hard` or `git checkout -- <dir>`: they delete those untracked files.
 
+## Commits and pushing
+
+- **Stage explicit files only**: Never run `git add .`, `git add -A`, or add directories.
+  The worktree contains untracked symlinks and build files that must never be staged.
+  Stage only specific paths (`git add <file>`).
+- **Non-patch commits**: Root files, documentation, `legacy/` scripts, and `.github/workflows`
+  do not alter the StGit stack. Husky's pre-commit hook verifies `patches/` against StGit and
+  will reject non-patch commits; bypass it using `git commit --no-verify` (or `git commit -n`).
+- **Stock patch commits**: After modifying patches in `worktree/` with StGit, run `pnpm run export`
+  to synchronize `patches/` and `series`. Stage `patches/` and `series`, then commit normally
+  without `--no-verify`.
+- **Workflow linting**: Validate any modified GitHub Actions workflows with
+  `~/.local/bin/actionlint .github/workflows/*.yml` prior to committing.
+- **Pushing**: Push with `git push origin main`. Never force-push (`--force`) to `main`.
+  For documentation or app-unrelated changes (`legacy/`, `sync.yml`, scripts, etc.) that don't
+  need an APK build, add `[skip build]` to the head commit message (`legacy.yml` also ignores
+  `**.md`, `changelogs/**`, `sdk/**`, `src/test/**`, and `src/profile/**`).
+- **No destructive commands**: Never run `git checkout -- <dir>`, `git reset --hard`,
+  `git clean -fd`, `stg undo --hard`, or `stg reset --hard`.
+
+## Upstream sync and worktree
+
+- **Upstream sync (`sync.yml` → `legacy/sync-upstream.sh`)**: Stages all work on a temporary branch so `main` stays untouched on failure, and replays fork commits above `teidesu/inugram` (`upstream/main`) using `--mode auto` (rebase locally and in CI when `SYNC_TOKEN` is set or no fork commits touch `.github/workflows/`; safe merge fallback in CI under `GITHUB_TOKEN` when workflow files are modified by fork commits). Never modify upstream `patches/*.patch` files directly — keep fork stock changes in separate fork-owned patches at the end of `series` (`misc/legacy-*`, `bugfix/*`).
+- **Syncing local `worktree/` after `git pull` / sync**: `worktree/` is gitignored and separate from the outer repo; `git pull` or `sync-upstream.sh` updates `upstream-commit`, `patches/`, and `series`, not `worktree/`.
+  - Never run `pnpm run export` while `worktree/` is behind `HEAD` (`upstream-commit` / `series`), or you will overwrite current patches with stale ones.
+  - After pulling new patches at the end of `series` (same `upstream-commit`), run `pnpm run setup`.
+  - After `upstream-commit` changes or existing patches in `series` change, run `pnpm run setup --force` (once `worktree/` has no unexported changes to keep). If `stg rebase` reports `local changes in the tree` from the `--skip-worktree` symlink `icplaceholder.jpg` or a dirty submodule, restore that single file (not `<dir>`) and mark the submodule `ignore = dirty` before retrying `pnpm run setup --force`.
+- **Manual upstream syncs**: Run `bash legacy/sync-upstream.sh upstream/main` (saves a local `backup/pre-sync-*` branch automatically and rebases safely above `upstream/main`), then run `pnpm run setup --force` (and re-export fork-only patches if offsets shifted).
+
 ## Config, database, and settings
 
 ```kotlin
