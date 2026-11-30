@@ -912,4 +912,25 @@ object DrawerHelper {
         AndroidUtilities.runOnUIThread(finish, PluginActions.RENDER_BUDGET_MS)
     }
     // #endif
+
+    // Fork lifecycle cleanup kept isolated at EOF to avoid upstream merge conflicts.
+    fun onHostDestroyed(activity: Activity) {
+        val host = sideMenu?.context ?: sideMenuContainer?.context
+        if (activity !== host && (host != null || activity !is LaunchActivity)) return
+        (sideMenuContainer?.parent as? DrawerLayoutContainer)?.let { dlc ->
+            dlc.inu_drawer?.detach()
+            dlc.inu_drawer = null
+        }
+        adapter = null
+        sideMenu = null
+        sideMenuContainer = null
+        accountsView = null
+        themeButton = null
+        drawerColumn = null
+        drawerCard = null
+        fadeView = null
+        updateLayout = null
+        menuDrawableRef = null
+        dismissStatusPopup()
+    }
 }

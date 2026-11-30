@@ -477,3 +477,5 @@ bugfix/star-gift-upgrade-peer.patch
 bugfix/tag-editor-compact-mode.patch
 misc/legacy-branding.patch
 misc/legacy-settings-icon.patch
+bugfix/stickers-and-bitmaps-cache-leaks.patch
+bugfix/reactions-memory-leaks.patch
