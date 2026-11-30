@@ -57,6 +57,13 @@ class AboutActivity : SettingsPageActivity(), NotificationCenter.NotificationCen
         items.add(UItem.asCustomShadow(getOrCreateLogoHeader()))
         items.add(
             UItem.asButton(
+                BUTTON_GITHUB_LEGACY,
+                LocaleController.getString(R.string.InuAboutLegacyFork),
+                "ZG089/inu-legacy",
+            )
+        )
+        items.add(
+            UItem.asButton(
                 BUTTON_GITHUB,
                 LocaleController.getString(R.string.InuAboutGitHub),
                 "teidesu/inugram",
@@ -77,6 +84,16 @@ class AboutActivity : SettingsPageActivity(), NotificationCenter.NotificationCen
                 TOGGLE_UPDATES_ENABLED,
                 LocaleController.getString(R.string.InuUpdatesEnabled),
             ).setChecked(InuConfig.UPDATES_ENABLED.value)
+        )
+        items.add(
+            UItem.asButton(
+                BUTTON_UPDATE_CHANNEL,
+                LocaleController.getString(R.string.InuUpdateChannel),
+                when (InuConfig.UPDATE_CHANNEL.value) {
+                    InuConfig.UpdateChannelItem.CHANNEL_RELEASE -> LocaleController.getString(R.string.InuUpdateChannelRelease)
+                    else -> LocaleController.getString(R.string.InuUpdateChannelCI)
+                }
+            )
         )
         items.add(
             UItem.asButton(
@@ -149,12 +166,28 @@ class AboutActivity : SettingsPageActivity(), NotificationCenter.NotificationCen
     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
         val ctx = context ?: return
         when (item.id) {
+            BUTTON_GITHUB_LEGACY -> Browser.openUrl(ctx, "https://github.com/ZG089/inu-legacy")
             BUTTON_GITHUB -> Browser.openUrl(ctx, "https://github.com/teidesu/inugram")
             BUTTON_CHANNEL_LINK -> Browser.openUrl(ctx, "https://t.me/" + UpdateHelper.USERNAME)
             TOGGLE_UPDATES_ENABLED -> {
                 val new = InuConfig.UPDATES_ENABLED.toggle()
                 (view as? TextCheckCell)?.isChecked = new
                 if (!new) UpdateHelper.clearPending()
+            }
+
+            BUTTON_UPDATE_CHANNEL -> RadioItemOptions.show(
+                this, view,
+                listOf(
+                    LocaleController.getString(R.string.InuUpdateChannelCI),
+                    LocaleController.getString(R.string.InuUpdateChannelRelease),
+                ),
+                InuConfig.UPDATE_CHANNEL.value,
+            ) { which ->
+                if (InuConfig.UPDATE_CHANNEL.value != which) {
+                    InuConfig.UPDATE_CHANNEL.value = which
+                    UpdateHelper.clearPending()
+                    listView?.adapter?.update(true)
+                }
             }
 
             BUTTON_CHECK_NOW -> runManualCheck()
@@ -631,8 +664,8 @@ class AboutActivity : SettingsPageActivity(), NotificationCenter.NotificationCen
         // system mask, which would otherwise force a circle/squircle shape regardless
         // of our outline clip. Negative inset scales the foreground glyph up beyond the
         // adaptive-icon safe zone; the outline clip trims the overflow.
-        val bg = ctx.getDrawable(R.drawable.icon_background_inu)
-        val fg = ctx.getDrawable(R.drawable.icon_foreground_inu)
+        val bg = ctx.getDrawable(R.drawable.icon_background_default)
+        val fg = ctx.getDrawable(R.drawable.icon_foreground_default)
         val layered = LayerDrawable(arrayOf(bg, fg))
         val fgOverscan = -dp(18f)
         layered.setLayerInset(1, fgOverscan, fgOverscan, fgOverscan, fgOverscan)
@@ -671,9 +704,11 @@ class AboutActivity : SettingsPageActivity(), NotificationCenter.NotificationCen
     }
 
     companion object {
+        private val BUTTON_GITHUB_LEGACY = InuUtils.generateId()
         private val BUTTON_GITHUB = InuUtils.generateId()
         private val BUTTON_CHANNEL_LINK = InuUtils.generateId()
         private val TOGGLE_UPDATES_ENABLED = InuUtils.generateId()
+        private val BUTTON_UPDATE_CHANNEL = InuUtils.generateId()
         private val BUTTON_CHECK_NOW = InuUtils.generateId()
         private val TOGGLE_LOGS_ENABLED = InuUtils.generateId()
         private val TOGGLE_EXTRA_DEBUG_LOGS = InuUtils.generateId()
