@@ -488,3 +488,5 @@ feature/news-hide-tabs-on-scroll.patch
 bugfix/news-post-bottom-gap.patch
 feature/news-post-footer.patch
 bugfix/news-text-action-ripple.patch
+misc/legacy-branding.patch
+misc/legacy-settings-icon.patch
