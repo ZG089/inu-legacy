@@ -103,6 +103,11 @@ class BitmapIconDrawable(private val content: Content, width: Int, height: Int) 
                 cache = bitmap
                 return bitmap
             }
+
+            @Synchronized
+            fun clearCache() {
+                cache = null
+            }
         }
     }
 

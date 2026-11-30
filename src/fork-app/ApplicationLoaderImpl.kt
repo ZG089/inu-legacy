@@ -63,6 +63,18 @@ class ApplicationLoaderImpl : BaseApplicationLoaderImpl() {
         return UpdateLayout(activity, sideMenuContainer)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) return
+        InuHooks.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) return
+        InuHooks.onLowMemory()
+    }
+
     override fun onCreateMapsProvider(): IMapsProvider? {
         return when (InuConfig.MAP_PROVIDER.value) {
             InuConfig.MapProviderItem.OSM -> MapLibreMapsProvider()

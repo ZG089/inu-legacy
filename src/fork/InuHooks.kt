@@ -1,5 +1,6 @@
 package desu.inugram
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -14,6 +15,8 @@ import desu.inugram.helpers.cloud.CloudSettingsHelper
 import desu.inugram.helpers.dialogs.DrawerHelper
 import desu.inugram.helpers.dialogs.LinkedChatsHelper
 import desu.inugram.helpers.font.FontHelper
+import desu.inugram.helpers.icons.IconPackHelper
+import desu.inugram.helpers.legacy.LegacyLifecycleHelper
 import desu.inugram.helpers.maps.MapsHelper
 import desu.inugram.helpers.media.MediaSendDebugHelper
 // #if PLUGINS
@@ -28,6 +31,7 @@ import desu.inugram.helpers.update.ApkInstaller
 import desu.inugram.helpers.update.UpdateHelper
 import org.telegram.messenger.AndroidUtilities
 import org.telegram.messenger.BuildConfig
+import org.telegram.messenger.ImageLoader
 import org.telegram.messenger.LocaleController.getString
 import org.telegram.messenger.MessageObject
 import org.telegram.messenger.MessagesController
@@ -48,12 +52,15 @@ import org.telegram.ui.LauncherIconController
 
 
 object InuHooks {
+    @Volatile
+    var isAppBooted = false
+        private set
+
     @JvmStatic
     fun preInit(context: Context) {
         CrashReporter.install()
         InuConfig.load(context)
         SafeModeHelper.init(context)
-        CrashReporter.collectNativeExit(context)
     }
 
     /**
@@ -73,22 +80,52 @@ object InuHooks {
             MonetHelper.registerOverlayChangeReceiver(context)
             MonetHelper.registerThemeReloadReceiver(context)
         }
-        UpdateHelper.clearPendingIfInstalled()
-        ApkInstaller.dismissInstalledNotification()
         CloudSettingsHelper.attachAutoSyncListener()
         ProxyVpnHelper.init(context)
+        LegacyLifecycleHelper.init(context)
         // #if PLUGINS
         PluginManager.init(context)
         // #endif
-        Utilities.globalQueue.postRunnable { UrlCleanerHelper.preload() }
+        Utilities.globalQueue.postRunnable {
+            CrashReporter.collectNativeExit(context)
+            ApkInstaller.dismissInstalledNotification()
+        }
+        if (InuConfig.STRIP_TRACKING_PARAMS_ON_OPEN.value || InuConfig.STRIP_TRACKING_PARAMS_ON_PASTE.value) {
+            AndroidUtilities.runOnUIThread({
+                Utilities.globalQueue.postRunnable { UrlCleanerHelper.preload() }
+            }, 4000)
+        }
         if (BuildConfig.INU_BUILD_TYPE == "debug") SearchRegistry.verifySlugs()
     }
 
     @JvmStatic
     fun onAppBoot() {
+        isAppBooted = true
+        UpdateHelper.clearPendingIfInstalled()
         // #if PLUGINS
         PluginManager.onAppBoot()
         // #endif
+    }
+
+    @Suppress("DEPRECATION")
+    fun onTrimMemory(level: Int) {
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MonetHelper.trimMemory()
+        }
+        val trimHeavy = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (trimHeavy) onLowMemory()
+    }
+
+    fun onLowMemory() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MonetHelper.trimMemory()
+        }
+        IconPackHelper.trimMemory()
+        if (isAppBooted && LaunchActivity.instance != null) {
+            ImageLoader.getInstance().clearMemory()
+        }
     }
 
     @JvmStatic
@@ -210,7 +247,8 @@ object InuHooks {
         val current = LauncherIconController.LauncherIcon.entries
             .firstOrNull { LauncherIconController.isEnabled(it) }
         val resId = when (current) {
-            LauncherIconController.LauncherIcon.DEFAULT -> R.string.InuAppIconLicenseInugram
+            LauncherIconController.LauncherIcon.DEFAULT,
+            LauncherIconController.LauncherIcon.INUGRAM -> R.string.InuAppIconLicenseInugram
             else -> R.string.InuAppIconLicenseTelegram
         }
         return AndroidUtilities.replaceTags(getString(resId))
