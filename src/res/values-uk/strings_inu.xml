@@ -576,6 +576,9 @@
     <string name="InuShowPinnedPanel">Показувати закріплені повідомлення</string>
     <string name="InuShowFilteredMessages">Показати приховані повідомлення</string>
     <string name="InuHideFilteredMessages">Сховати приховані повідомлення</string>
+    <string name="InuAppIconInugram">Inugram</string>
+    <string name="InuChangelogFork">Зміни форку</string>
+    <string name="InuChangelogUpstream">Upstream</string>
     <string name="InuAppIconStock">Стандартний</string>
     <string name="InuAppIconLicenseInugram">Тимчасовий значок, можете запропонувати кращий</string>
     <string name="InuAppIconLicenseTelegram">Іконка від **Telegram**. Усі права захищено.</string>
@@ -585,6 +588,9 @@
     <string name="InuAboutChannel">Канал оновлень</string>
     <string name="InuUpdates">Оновлення</string>
     <string name="InuUpdatesEnabled">Автоматично перевіряти оновлення</string>
+    <string name="InuUpdateChannel">Канал оновлень</string>
+    <string name="InuUpdateChannelCI">CI</string>
+    <string name="InuUpdateChannelRelease">Релізи</string>
     <string name="InuUpdateCheckNow">Перевірити зараз</string>
     <string name="InuUpdateBuildFullInfo">Ви використовуєте повну збірку. **Перейти на збірку без плагінів >**</string>
     <string name="InuUpdateBuildPluginlessInfo">Ви використовуєте збірку без плагінів. **Перейти на повну >**</string>
