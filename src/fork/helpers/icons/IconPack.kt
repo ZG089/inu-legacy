@@ -3,6 +3,7 @@ package desu.inugram.helpers.icons
 import android.content.res.Resources
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Drawable
+import android.util.LruCache
 import android.util.SparseArray
 import android.util.SparseIntArray
 import com.caverock.androidsvg.SVG
@@ -30,8 +31,20 @@ class IconPack private constructor(
 
     private val entries = SparseArray<String?>()
     private val originalSizes = SparseIntArray()
-    // ponytail: decoded icons are never evicted, fine for vector packs; add an LruCache if huge raster packs show up
-    private val sources = ConcurrentHashMap<String, Any>()
+    private val failedPaths = ConcurrentHashMap.newKeySet<String>()
+    private val sources = object : LruCache<String, Any>(MAX_CACHE_WEIGHT) {
+        override fun sizeOf(key: String, value: Any): Int = when (value) {
+            is VectorIcon -> 1
+            is String -> 2
+            is BitmapIconDrawable.Content.Svg -> 4
+            is BitmapIconDrawable.Content.Raster -> 8
+            else -> 1
+        }
+
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Any, newValue: Any?) {
+            if (oldValue is BitmapIconDrawable.Content.Svg) oldValue.clearCache()
+        }
+    }
 
     private val lottieFrames: Map<String, List<Pair<Int, String>>> by lazy {
         icons.entries
@@ -106,15 +119,20 @@ class IconPack private constructor(
     }
 
     private fun loadSource(path: String): Any? {
-        sources[path]?.let { return it.takeIf { it !== FAILED } }
+        if (path in failedPaths) return null
+        sources.get(path)?.let { return it }
         val source = try {
             decode(path)
         } catch (e: Exception) {
             FileLog.e("InuIconPacks: failed to decode $path in $id", e)
             null
-        } ?: FAILED
-        sources[path] = source
-        return source.takeIf { it !== FAILED }
+        }
+        if (source == null) {
+            failedPaths.add(path)
+            return null
+        }
+        sources.put(path, source)
+        return source
     }
 
     private fun decode(path: String): Any? {
@@ -167,11 +185,19 @@ class IconPack private constructor(
         return (base * density / displayDpi.toFloat()).roundToInt().coerceAtLeast(1)
     }
 
-    override fun close() = zip.close()
+    fun trimMemory() {
+        sources.evictAll()
+    }
+
+    override fun close() {
+        trimMemory()
+        zip.close()
+    }
 
     companion object {
         private const val METADATA = "metadata.json"
         private const val MAX_ENTRIES = 8192
+        private const val MAX_CACHE_WEIGHT = 256
         private const val MAX_METADATA_BYTES = 1 shl 20
         private const val MAX_ICON_BYTES = 1 shl 20
         private const val MAX_LOTTIE_BYTES = 4 shl 20
@@ -181,7 +207,6 @@ class IconPack private constructor(
         private const val SIZE_SHIFT = 16
         private const val SIZE_MASK = 0xFFFF
         private val ID_PATTERN = Regex("[A-Za-z0-9._-]{1,64}")
-        private val FAILED = Any()
 
         @Throws(IOException::class)
         fun open(file: File): IconPack {

@@ -61,10 +61,10 @@ object CrashReporter {
         previousCrashMtime = getLogFile().takeIf { it.exists() }?.lastModified() ?: 0L
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler(Handler(previous))
-        dismissRestartNotification()
     }
 
     fun collectNativeExit(context: Context) {
+        dismissRestartNotification()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         if (Application.getProcessName() != context.packageName) return
         try {
@@ -88,6 +88,12 @@ object CrashReporter {
                 append(", pss ").append(exit.pss).append("K, rss ").append(exit.rss).append("K")
                 append("\n\n").append(details)
             })
+            AndroidUtilities.runOnUIThread {
+                val activity = LaunchActivity.instance
+                if (activity != null && LaunchActivity.isResumed) {
+                    maybeShowReportSheet(activity)
+                }
+            }
         } catch (e: Throwable) {
             FileLog.e(e)
         }

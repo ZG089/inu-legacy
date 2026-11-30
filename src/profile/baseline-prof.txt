@@ -1,2 +1,11 @@
+HSPLdesu/inugram/ApplicationLoaderImpl;->**(**)**
+HSPLdesu/inugram/InuHooks;->**(**)**
+HSPLdesu/inugram/InuConfig**->**(**)**
+HSPLdesu/inugram/helpers/theme/MonetHelper**->**(**)**
+HSPLdesu/inugram/helpers/theme/NonIslandHelper**->**(**)**
+HSPLdesu/inugram/helpers/dialogs/FolderHelper**->**(**)**
+HSPLdesu/inugram/helpers/dialogs/MainTabsHelper**->**(**)**
+HSPLdesu/inugram/helpers/dialogs/DrawerHelper**->**(**)**
+HSPLdesu/inugram/helpers/chat/ChatHelper**->**(**)**
 HSPLdesu/inugram/helpers/plugins/**->**(**)**
 HSPLdesu/inugram/core/plugins/**->**(**)**

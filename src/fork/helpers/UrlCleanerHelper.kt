@@ -155,6 +155,22 @@ object UrlCleanerHelper {
         getCleaner()
     }
 
+    fun getOrReadLastUpdated(): String? {
+        lastUpdated?.let { return it }
+        val updated = runCatching {
+            val file = overrideFile()
+            val header = if (file.exists()) {
+                file.bufferedReader().use { r -> (1..15).mapNotNull { r.readLine() }.joinToString("\n") }
+            } else {
+                ApplicationLoader.applicationContext.assets.open(FILE).bufferedReader()
+                    .use { r -> (1..15).mapNotNull { r.readLine() }.joinToString("\n") }
+            }
+            parseTimeUpdated(header)
+        }.getOrNull()
+        if (updated != null && lastUpdated == null) lastUpdated = updated
+        return updated ?: lastUpdated
+    }
+
     /**
      * Download latest filter. Blocks — call from a background queue.
      * Returns true if the downloaded copy was written; false if it matches the active source.
@@ -302,14 +318,15 @@ object UrlCleanerHelper {
         if (ic == null) return null
         return object : InputConnectionWrapper(ic, true) {
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                val targets = if (text != null && text.toString().contains("https://")) findRedirectTargets(text) else emptyList()
-                if (text != null && targets.isNotEmpty()) {
+                val hasHttps = text != null && text.length >= 8 && text.contains("https://")
+                val targets = if (hasHttps) findRedirectTargets(text!!) else emptyList()
+                if (targets.isNotEmpty()) {
                     val committed = super.commitText("", newCursorPosition)
                     val position = maxOf(0, editText.selectionStart)
-                    resolveAndInsert(editText, text, targets, position, position)
+                    resolveAndInsert(editText, text!!, targets, position, position)
                     return committed
                 }
-                val cleaned = if (text != null && text.toString().contains("https://")) cleanText(text) else text
+                val cleaned = if (hasHttps) cleanText(text) else text
                 return super.commitText(cleaned, newCursorPosition)
             }
         }

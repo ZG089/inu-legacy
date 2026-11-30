@@ -16,6 +16,7 @@ import desu.inugram.helpers.font.SfntParser.Script
 import org.json.JSONArray
 import org.json.JSONObject
 import org.telegram.messenger.AndroidUtilities
+import org.telegram.messenger.ApplicationLoader
 import org.telegram.messenger.DispatchQueue
 import org.telegram.messenger.FileLog
 import org.telegram.messenger.NotificationCenter
@@ -296,12 +297,28 @@ object FontLibrary {
     private var hiddenFonts: MutableSet<FontId> = HashSet()
 
     private val lock = Any()
+    private val loadLock = Any()
+
+    @Volatile
+    private var storageLoaded = false
 
     /** Loads the imported-font roster from disk. System fonts bootstrap separately (see [FontHelper.init]). */
     fun loadStorage(context: Context) {
-        rootDir = File(context.filesDir, DIR).apply { mkdirs() }
-        migrateLegacy()
-        load()
+        synchronized(loadLock) {
+            rootDir = File(context.filesDir, DIR).apply { mkdirs() }
+            migrateLegacy()
+            load()
+            storageLoaded = true
+        }
+    }
+
+    fun ensureLoaded() {
+        if (storageLoaded) return
+        val context = ApplicationLoader.applicationContext ?: return
+        synchronized(loadLock) {
+            if (storageLoaded) return
+            loadStorage(context)
+        }
     }
 
     // ---- loading / persistence -------------------------------------------------------------
@@ -689,9 +706,12 @@ object FontLibrary {
      * Editor roster entries in display order, including hidden ones. System fonts are filtered out while
      * the include-system toggle is off.
      */
-    fun getCachedRoster(): List<FontId> = synchronized(lock) {
-        if (FontConfig.FONT_INCLUDE_SYSTEM.value) rosterFonts.toList()
-        else rosterFonts.filter { it !is FontId.System }
+    fun getCachedRoster(): List<FontId> {
+        ensureLoaded()
+        return synchronized(lock) {
+            if (FontConfig.FONT_INCLUDE_SYSTEM.value) rosterFonts.toList()
+            else rosterFonts.filter { it !is FontId.System }
+        }
     }
 
     /**
@@ -700,6 +720,7 @@ object FontLibrary {
      * time-ordered). Keeps hidden flags untouched.
      */
     fun resetOrder() {
+        ensureLoaded()
         synchronized(lock) {
             val familyIds = families.keys.sorted()
             rosterFonts = (builtinIds + systemFamilies.keys.map { FontId.System(it) } + familyIds.map { FontId.Family(it) })
@@ -712,24 +733,31 @@ object FontLibrary {
         saveRoster()
     }
 
-    fun getFontFamily(fontId: FontId): Family? = synchronized(lock) {
-        when (fontId) {
-            is FontId.Family -> families[fontId.id]
-            is FontId.System -> systemFamilies[fontId.name]
-            is FontId.Builtin -> null
+    fun getFontFamily(fontId: FontId): Family? {
+        if (fontId is FontId.Family) ensureLoaded()
+        return synchronized(lock) {
+            when (fontId) {
+                is FontId.Family -> families[fontId.id]
+                is FontId.System -> systemFamilies[fontId.name]
+                is FontId.Builtin -> null
+            }
         }
     }
 
     /** Display name for any roster entry: imported family, device system font, or built-in. */
     fun getFontName(fontId: FontId): String = when (fontId) {
         is FontId.System -> fontId.name
-        is FontId.Family -> synchronized(lock) { families[fontId.id]?.name } ?: fontId.id
+        is FontId.Family -> {
+            ensureLoaded()
+            synchronized(lock) { families[fontId.id]?.name } ?: fontId.id
+        }
         is FontId.Builtin -> getBuiltinName(fontId.key) ?: fontId.key
     }
 
     /** Resolves a canvas-style family name against imported and bundled fonts. */
     fun getTypefaceByName(name: String, weight: Int, italic: Boolean): Typeface? {
         if (name.isEmpty()) return null
+        ensureLoaded()
         synchronized(lock) {
             families.values.firstOrNull { it.name.equals(name, ignoreCase = true) }
         }?.resolve(weight, italic)?.let { return it }
@@ -758,9 +786,13 @@ object FontLibrary {
         return getFontFamily(fontId)?.faceInfos() ?: emptyList()
     }
 
-    fun isHidden(fontId: FontId): Boolean = synchronized(lock) { fontId in hiddenFonts }
+    fun isHidden(fontId: FontId): Boolean {
+        ensureLoaded()
+        return synchronized(lock) { fontId in hiddenFonts }
+    }
 
     fun setHidden(fontId: FontId, hidden: Boolean) {
+        ensureLoaded()
         synchronized(lock) {
             if (hidden) hiddenFonts.add(fontId) else hiddenFonts.remove(fontId)
         }
@@ -768,6 +800,7 @@ object FontLibrary {
     }
 
     fun setRoster(fonts: List<FontId>) {
+        ensureLoaded()
         synchronized(lock) {
             // keep system fonts hidden from the reorder list (toggle off) so they aren't dropped
             val missing = rosterFonts.filter { it !in fonts && it is FontId.System }
@@ -791,6 +824,7 @@ object FontLibrary {
      * of face entries added plus the number of files Android's font engine rejected.
      */
     fun importFromUris(context: Context, uris: List<Uri>): ImportResult {
+        ensureLoaded()
         val dir = rootDir ?: run {
             FileLog.d("$TAG: importFromUris: rootDir not initialized")
             return ImportResult(0, 0)
@@ -825,6 +859,7 @@ object FontLibrary {
     }
 
     fun importFromFiles(sources: List<File>): ImportResult {
+        ensureLoaded()
         val dir = rootDir ?: run {
             FileLog.d("$TAG: importFromFiles: rootDir not initialized")
             return ImportResult(0, 0)
@@ -875,6 +910,7 @@ object FontLibrary {
     class InstallStatus(val kind: InstallKind, val familyName: String?)
 
     fun getInstallStatus(info: FontInfo): InstallStatus {
+        ensureLoaded()
         val familyName = info.family
         val existing = synchronized(lock) {
             familyName?.let { name -> families.values.firstOrNull { it.name.equals(name, ignoreCase = true) } }
@@ -992,6 +1028,7 @@ object FontLibrary {
     }
 
     fun removeFamily(id: String) {
+        ensureLoaded()
         val tok = FontId.Family(id)
         val fam = synchronized(lock) {
             val f = families.remove(id)
@@ -1061,6 +1098,7 @@ object FontLibrary {
     // notify=false for the blocking startup path: NotificationCenter isn't initialized during
     // ApplicationLoader.onCreate (posting NPEs), and there's no open editor to refresh yet anyway.
     private fun applySystemFonts(discovered: LinkedHashMap<String, Family>, notify: Boolean) {
+        ensureLoaded()
         synchronized(lock) {
             systemFamilies.clear()
             systemFamilies.putAll(discovered)
@@ -1090,7 +1128,10 @@ object FontLibrary {
 
     /** Imported / system family typeface at the requested style; null for built-in or unknown fonts. */
     fun getFamilyTypeface(fontId: FontId, weight: Int, italic: Boolean): Typeface? = when (fontId) {
-        is FontId.Family -> synchronized(lock) { families[fontId.id] }?.resolve(weight, italic)
+        is FontId.Family -> {
+            ensureLoaded()
+            synchronized(lock) { families[fontId.id] }?.resolve(weight, italic)
+        }
         is FontId.System -> getSystemFamily(fontId.name)?.resolve(weight, italic)
         is FontId.Builtin -> null
     }
@@ -1098,15 +1139,27 @@ object FontLibrary {
     /** Imported / system family best face as a [Font]; null for built-in or unknown fonts. */
     @RequiresApi(Build.VERSION_CODES.Q)
     fun getFont(fontId: FontId, weight: Int, italic: Boolean): Font? = when (fontId) {
-        is FontId.Family -> synchronized(lock) { families[fontId.id] }?.fontFor(weight, italic)
+        is FontId.Family -> {
+            ensureLoaded()
+            synchronized(lock) { families[fontId.id] }?.fontFor(weight, italic)
+        }
         is FontId.System -> synchronized(lock) { systemFamilies[fontId.name] }?.fontFor(weight, italic)
         is FontId.Builtin -> null
     }
 
     // todo: mainly used for legacy migration, remove
-    fun containsFamily(id: String): Boolean = synchronized(lock) { families.containsKey(id) }
-    fun hasAnyFamily(): Boolean = synchronized(lock) { families.isNotEmpty() }
-    fun firstFamilyId(): String? = synchronized(lock) { families.keys.firstOrNull() }
+    fun containsFamily(id: String): Boolean {
+        ensureLoaded()
+        return synchronized(lock) { families.containsKey(id) }
+    }
+    fun hasAnyFamily(): Boolean {
+        ensureLoaded()
+        return synchronized(lock) { families.isNotEmpty() }
+    }
+    fun firstFamilyId(): String? {
+        ensureLoaded()
+        return synchronized(lock) { families.keys.firstOrNull() }
+    }
 
     private val builtinIds: List<FontId.Builtin> by lazy {
         PaintTypeface.BUILT_IN_FONTS.map { FontId.Builtin(it.key) }
@@ -1154,6 +1207,7 @@ object FontLibrary {
 
     fun getEditorTypeface(id: String): Typeface? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        ensureLoaded()
         // pull the Family out under lock, then resolve outside (Family.resolve has its own lock and
         // does file I/O — holding the outer lock here would serialize unrelated readers).
         val family = synchronized(lock) { families[id] } ?: return null
@@ -1171,6 +1225,7 @@ object FontLibrary {
     // Returns the roster generation for the caller's [isRosterCurrent] check at commit time.
     @JvmStatic
     fun buildEditorRoster(out: ArrayList<PaintTypeface>): Int {
+        ensureLoaded()
         // kick off system-font discovery if not done — completion invalidates and rebuilds
         ensureSystemFontsLoaded()
         // generation first: a bump between here and the snapshot makes the build look stale, which

@@ -6,15 +6,46 @@ package desu.inugram.core.urlcleaner
  * Build with [Companion.fromAdGuardFilter] passing the contents of AdGuard URL Tracking
  * filter (list 17). Use [clean] on a URL before opening it.
  */
-class UrlCleaner internal constructor(private val rules: List<AdGuardRule>) {
+class UrlCleaner internal constructor(rules: List<AdGuardRule>) {
+
+    private val rulesByHost: Map<String, List<AdGuardRule>>
+    private val generalRules: List<AdGuardRule>
+
+    init {
+        val byHost = HashMap<String, MutableList<AdGuardRule>>()
+        val general = ArrayList<AdGuardRule>()
+        for (rule in rules) {
+            val m = rule.urlMatcher
+            if (m is UrlMatcher.Host && m.hostRegex == null && rule.domainInclude.isEmpty()) {
+                byHost.getOrPut(m.host) { ArrayList(2) }.add(rule)
+            } else {
+                general.add(rule)
+            }
+        }
+        rulesByHost = byHost
+        generalRules = general
+    }
 
     /** Returns a cleaned URL, or the original if nothing changes / URL can't be parsed. */
     fun clean(url: String): String {
+        if (url.indexOf('?') < 0) return url
         val parsed = ParsedUrl.parse(url) ?: return url
+        if (!parsed.hadQuery) return url
 
         val host = parsed.host.lowercase()
-        val pathAndQuery = parsed.pathAndQuery
-        val applicable = rules.filter { it.matchesUrl(host, pathAndQuery, url) }
+        val pathAndQuery by lazy(LazyThreadSafetyMode.NONE) { parsed.pathAndQuery }
+        val applicable = ArrayList<AdGuardRule>()
+        var suffix: String? = host
+        while (suffix != null) {
+            rulesByHost[suffix]?.forEach { rule ->
+                if (rule.matchesUrl(host, pathAndQuery, url)) applicable.add(rule)
+            }
+            val dot = suffix.indexOf('.')
+            suffix = if (dot >= 0 && dot + 1 < suffix.length) suffix.substring(dot + 1) else null
+        }
+        for (rule in generalRules) {
+            if (rule.matchesUrl(host, pathAndQuery, url)) applicable.add(rule)
+        }
         if (applicable.isEmpty()) return url
         if (applicable.any { it.exception && it.paramMatcher is ParamMatcher.All }) return url
 
