@@ -1,0 +1,261 @@
+name: legacy-arch
+
+# Reusable single-architecture build, sign, and builds-channel post pipeline called by legacy.yml.
+# Runs independently per ABI so each arch posts to TELEGRAM_BUILDS_CHAT_ID as soon as it is ready.
+
+on:
+  workflow_call:
+    inputs:
+      abi:
+        required: true
+        type: string
+      rust_target:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    name: build (${{ matrix.variant }}, ${{ inputs.abi }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: full
+            worktree: worktree
+            setup-args: --ci
+            suffix: ''
+          - variant: pluginless
+            worktree: worktree-pluginless
+            setup-args: --ci --pluginless
+            suffix: -pluginless
+    env:
+      COMMIT_ID: ${{ github.sha }}
+      INU_BUILD: ${{ github.run_number }}
+      INU_BUILD_TYPE: release
+      RUST_TARGET: ${{ inputs.rust_target }}
+    steps:
+      - name: free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: set up ccache
+        uses: hendrikmuhs/ccache-action@5ebbd400eff9e74630f759d94ddd7b6c26299639 # v1.2
+        with:
+          append-timestamp: true
+          key: ${{ runner.os }}-legacy-ndk-27.2-29.0-${{ matrix.variant }}-${{ inputs.abi }}
+          restore-keys: ${{ runner.os }}-legacy-ndk-27.2-29.0-${{ matrix.variant }}-${{ inputs.abi }}
+          max-size: 2G
+          save: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: install libclang
+        if: matrix.variant == 'full'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libclang-dev
+
+      - name: cache cargo
+        if: matrix.variant == 'full'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-ndk
+            src/native/target
+          key: ${{ runner.os }}-cargo-${{ inputs.abi }}-${{ hashFiles('src/native/Cargo.lock', 'src/native/rust-toolchain.toml') }}-cargo-ndk-4.1.2
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ inputs.abi }}-${{ hashFiles('src/native/Cargo.lock', 'src/native/rust-toolchain.toml') }}-
+            ${{ runner.os }}-cargo-${{ inputs.abi }}-
+            ${{ runner.os }}-cargo-
+
+      - name: install android rust toolchain
+        if: matrix.variant == 'full'
+        working-directory: src/native
+        run: |
+          rustup toolchain install
+          rustup target add "$RUST_TARGET"
+          if ! cargo ndk --version 2>/dev/null | grep -q '4.1.2'; then
+            cargo install cargo-ndk --version 4.1.2 --locked
+          fi
+
+      - name: set up worktree
+        run: pnpm run setup ${{ matrix.setup-args }}
+
+      # wallet-engine carries patches-native, so gradle rebuilds it with the toolchain its source pins
+      - name: install wallet engine rust target
+        working-directory: ${{ matrix.worktree }}/TMessagesProj/jni/gram-wallet
+        run: rustup target add "$RUST_TARGET"
+
+      - name: test native plugin engine
+        if: matrix.variant == 'full'
+        working-directory: src/native
+        run: cargo test --locked
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: >-
+            platforms;android-36
+            build-tools;36.0.0
+            cmake;3.31.6
+            ndk;27.2.12479018
+            ndk;29.0.14206865
+
+      - name: tune gradle
+        run: |
+          {
+            echo 'org.gradle.caching=true'
+            echo 'org.gradle.parallel=true'
+            echo 'org.gradle.jvmargs=-Xmx8192m -Dfile.encoding=UTF-8 -XX:+UseParallelGC'
+          } >> ~/.gradle/gradle.properties
+
+      - name: build release apk
+        working-directory: ${{ matrix.worktree }}
+        env:
+          CCACHE_COMPILERCHECK: content
+          CCACHE_SLOPPINESS: time_macros,file_macro,include_file_mtime,include_file_ctime,locale,system_headers
+          CCACHE_BASEDIR: ${{ github.workspace }}/${{ matrix.worktree }}
+        run: |
+          if [ "${{ inputs.abi }}" = armeabi-v7a ]; then
+            ./gradlew --no-daemon -I "$GITHUB_WORKSPACE/legacy/armv7.init.gradle" :TMessagesProj_App:assembleRelease
+          else
+            ./gradlew --no-daemon :TMessagesProj_App:assembleRelease
+          fi
+
+      - name: show ccache stats
+        if: always()
+        run: ccache -s
+
+      - name: verify and sign apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ver=$(sed -n 's/^APP_VERSION_NAME=//p' "${{ matrix.worktree }}/gradle.properties")
+          [ -n "$ver" ] || { echo '::error::APP_VERSION_NAME not found in gradle.properties'; exit 1; }
+          filename="inugram-legacy-$ver-${GITHUB_SHA::7}-$GITHUB_RUN_NUMBER${{ matrix.suffix }}-${{ inputs.abi }}.apk"
+
+          built=$(find "${{ matrix.worktree }}/TMessagesProj_App/build/outputs/apk/release" -name '*.apk')
+          [ "$(echo "$built" | wc -l)" = 1 ] || { echo "::error::expected exactly one apk, found: ${built:-none}"; exit 1; }
+          abis=$({ unzip -Z1 "$built" 'lib/*' || true; } | cut -d/ -f2 | sed '/^$/d' | sort -u | paste -sd' ')
+          [ "$abis" = "${{ inputs.abi }}" ] || { echo "::error::apk ships ABIs: ${abis:-none}, expected only ${{ inputs.abi }}"; exit 1; }
+
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            mkdir -p unsigned
+            cp "$built" "unsigned/$filename"
+            exit 0
+          fi
+
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::KEYSTORE_BASE64 secret missing; refusing to release unsigned APKs"; exit 1; }
+          mkdir -p signed
+          umask 077
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$apksigner" sign \
+            --ks "$RUNNER_TEMP/release.keystore" \
+            --ks-key-alias inugram \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            --in "$built" \
+            --out "signed/$filename"
+          verify_out=$("$apksigner" verify --print-certs --verbose "signed/$filename")
+          printf '%s\n' "$verify_out"
+
+      - name: wipe keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: upload signed apk
+        if: success() && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: legacy-signed-${{ matrix.variant }}-${{ inputs.abi }}
+          path: signed/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: upload unsigned apk
+        if: success() && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: legacy-unsigned-${{ matrix.variant }}-${{ inputs.abi }}
+          path: unsigned/*.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  post:
+    name: post (${{ inputs.abi }})
+    needs: build
+    if: success() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: legacy-signed-*-${{ inputs.abi }}
+          merge-multiple: true
+          path: apks
+
+      - name: post arch build to telegram
+        env:
+          POST_MODE: arch
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID || '-1004364828439' }}
+          TELEGRAM_BUILDS_CHAT_ID: ${{ vars.TELEGRAM_BUILDS_CHAT_ID || '-1005848763124' }}
+          MTPROTO_SESSION: ${{ secrets.MTPROTO_SESSION }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET_ABI: ${{ inputs.abi }}
+          APK_DIR: apks
+          POSTED_META_OUT: posted-meta/posted-${{ inputs.abi }}.json
+        run: pnpm exec tsx legacy/telegram-notify.ts
+
+      - name: upload posted build link
+        if: hashFiles('posted-meta/*.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: legacy-posted-${{ inputs.abi }}
+          path: posted-meta/posted-${{ inputs.abi }}.json
+          retention-days: 1
