@@ -17,6 +17,8 @@
     "gradle": "tsx scripts/gradle.ts",
     "build-debug": "tsx scripts/generate-grants.ts && tsx scripts/gradle.ts TMessagesProj_App:assembleDebug",
     "build-debug-pluginless": "tsx scripts/gradle.ts --pluginless TMessagesProj_App:assembleDebug",
+    "build-debug-armv7": "tsx scripts/generate-grants.ts && tsx scripts/gradle.ts --armv7 TMessagesProj_App:assembleDebug",
+    "build-debug-pluginless-armv7": "tsx scripts/gradle.ts --pluginless --armv7 TMessagesProj_App:assembleDebug",
     "run-debug": "tsx scripts/gradle.ts TMessagesProj_App:installDebug && adb shell am start desu.inugram.beta/org.telegram.ui.LaunchActivity",
     "run-debug-pluginless": "tsx scripts/gradle.ts --pluginless TMessagesProj_App:installDebug && adb shell am start desu.inugram.beta/org.telegram.ui.LaunchActivity",
     "check-plugin-syntax": "for f in src/test/plugins/*.js $(find src/native/src -name '*.js'); do node --check \"$f\" || exit 1; done",
