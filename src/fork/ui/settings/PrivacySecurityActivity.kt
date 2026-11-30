@@ -228,7 +228,7 @@ class PrivacySecurityActivity : SettingsPageActivity() {
         val cell = sourceRow ?: return
         val title = LocaleController.getString(R.string.InuStripTrackingParamsSourceRow)
         val subtitle = LocaleController.formatString(
-            R.string.InuStripTrackingParamsSource, UrlCleanerHelper.lastUpdated ?: "?",
+            R.string.InuStripTrackingParamsSource, UrlCleanerHelper.getOrReadLastUpdated() ?: "?",
         )
         cell.setTextAndValue(title, subtitle, false)
     }
