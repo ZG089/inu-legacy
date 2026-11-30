@@ -477,3 +477,5 @@ bugfix/iv-emoji-loaded.patch
 bugfix/folder-limit-config.patch
 misc/legacy-branding.patch
 misc/legacy-settings-icon.patch
+bugfix/stickers-and-bitmaps-cache-leaks.patch
+bugfix/reactions-memory-leaks.patch

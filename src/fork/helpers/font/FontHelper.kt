@@ -38,28 +38,23 @@ object FontHelper {
     }
 
     // "real" default/mono fonts captured before they are replaced with reflection
-    val stockDefault: Typeface = getPendingTypeface(Typeface.DEFAULT)?.get() ?: Typeface.DEFAULT
-    val stockMonospace: Typeface = getPendingTypeface(Typeface.MONOSPACE)?.get() ?: Typeface.MONOSPACE
+    val stockDefault: Typeface by lazy { getPendingTypeface(Typeface.DEFAULT)?.get() ?: Typeface.DEFAULT }
+    val stockMonospace: Typeface by lazy { getPendingTypeface(Typeface.MONOSPACE)?.get() ?: Typeface.MONOSPACE }
     private var emojiScale = 1f
     private var emojiBottomPaddingRatio = 0f
 
-    private val typefaceDefaultField = Typeface::class.java.getDeclaredField("DEFAULT")
-    private val typefaceDefaultBoldField = Typeface::class.java.getDeclaredField("DEFAULT_BOLD")
-    private val typefaceMonospaceField = Typeface::class.java.getDeclaredField("MONOSPACE")
-    private val typefaceSansSerifField = Typeface::class.java.getDeclaredField("SANS_SERIF")
+    private val typefaceDefaultField by lazy { Typeface::class.java.getDeclaredField("DEFAULT").apply { isAccessible = true } }
+    private val typefaceDefaultBoldField by lazy { Typeface::class.java.getDeclaredField("DEFAULT_BOLD").apply { isAccessible = true } }
+    private val typefaceMonospaceField by lazy { Typeface::class.java.getDeclaredField("MONOSPACE").apply { isAccessible = true } }
+    private val typefaceSansSerifField by lazy { Typeface::class.java.getDeclaredField("SANS_SERIF").apply { isAccessible = true } }
 
     fun init(context: Context) {
+        val hasCustomAppFont = FontConfig.FONT.value is FontMode.Custom
+        val hasCustomMono = FontConfig.MONO_FONT.value.isNotEmpty()
+        if (!hasCustomAppFont && !hasCustomMono) return
         FontLibrary.loadStorage(context)
-        validateActiveAppFont()
-        validateMonoFont()
-
-        try {
-            typefaceDefaultField.isAccessible = true
-            typefaceDefaultBoldField.isAccessible = true
-            typefaceMonospaceField.isAccessible = true
-            typefaceSansSerifField.isAccessible = true
-        } catch (_: Exception) {
-        }
+        if (hasCustomAppFont) validateActiveAppFont()
+        if (hasCustomMono) validateMonoFont()
     }
 
     /**
@@ -286,6 +281,11 @@ object FontHelper {
     @SuppressLint("DiscouragedPrivateApi")
     @RequiresApi(Build.VERSION_CODES.P)
     fun installGlobal() {
+        if (SafeModeHelper.isActive) return
+        val mode = getAppliedMode()
+        val monoToken = FontConfig.MONO_FONT.value
+        if (mode !is FontMode.Custom && monoToken.isEmpty()) return
+
         val map = try {
             Typeface::class.java.getDeclaredField("sSystemFontMap").apply { isAccessible = true }
                 .get(null) as? MutableMap<String, Typeface>
@@ -294,7 +294,6 @@ object FontHelper {
         }
 
         // app UI font (sans-serif*) — only when a custom font is selected
-        val mode = getAppliedMode()
         val regular = (mode as? FontMode.Custom)?.let { resolve(400, false) }
         if (mode is FontMode.Custom && regular == null) {
             FileLog.d("$TAG: installGlobal: active custom font ${mode.fontId.token()} did not resolve, app font unchanged")

@@ -27,7 +27,6 @@ import org.telegram.ui.ActionBar.Theme
 import org.telegram.ui.Components.BulletinFactory
 import java.io.File
 import java.io.InputStream
-import kotlin.concurrent.thread
 
 object IconPackHelper {
     const val EXTENSION = ".icons"
@@ -87,9 +86,12 @@ object IconPackHelper {
             val packs = getEnabledIds().mapNotNull(::openPack)
             active?.packs?.forEach(IconPack::close)
             active = Active(key, packs)
-            thread(name = "InuIconPackPrewarm", priority = Thread.MIN_PRIORITY) { packs.forEach(IconPack::prewarm) }
             return packs
         }
+    }
+
+    fun trimMemory() {
+        active?.packs?.forEach(IconPack::trimMemory)
     }
 
     @JvmStatic

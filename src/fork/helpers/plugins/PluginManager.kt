@@ -187,6 +187,8 @@ object PluginManager {
         if (booted || ApplicationLoader.applicationContext == null) return
         booted = true
         if (!isEngineEnabled()) return
+        val hasEarly = plugins().any { it.enabled && BootCohort.bootsEarly(PluginPermissions.parse(it.manifest.grants)) }
+        if (!hasEarly) return
         val loaded = CountDownLatch(1)
         EngineDispatch.scheduler.postRunnable {
             try {

@@ -10,6 +10,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.PatternMatcher
 import android.util.Log
+import android.util.LruCache
 import androidx.annotation.RequiresApi
 import androidx.core.content.edit
 import androidx.core.graphics.ColorUtils
@@ -248,12 +249,18 @@ object MonetHelper {
         }
     }
     private var lastMonetSignature: Long? = null
-    private val peerColorCache = java.util.concurrent.ConcurrentHashMap<Int, Int>()
-    private val avatarTextColorCache = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+    private val peerColorCache = LruCache<Int, Int>(256)
+    private val avatarTextColorCache = LruCache<Long, Int>(256)
     private const val AVATAR_TEXT_DARK_TONE = 15.0
     private const val AVATAR_TEXT_MIN_CHROMA = 40.0
     private const val FILE_ICON_DARK_TONE = 30.0
-    private val fileThumbColorCache = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+    private val fileThumbColorCache = LruCache<Int, Int>(64)
+
+    fun trimMemory() {
+        peerColorCache.evictAll()
+        avatarTextColorCache.evictAll()
+        fileThumbColorCache.evictAll()
+    }
     private var overlayReceiverRegistered = false
     private var themeReloadReceiverRegistered = false
 
@@ -340,7 +347,7 @@ object MonetHelper {
             var tone = -1
             var chromaPercent = 100
 
-            val match = MODIFIER_REGEX.find(working)
+            val match = if (working.endsWith(')')) MODIFIER_REGEX.find(working) else null
             if (match != null) {
                 working = match.groupValues[1].trim()
                 for (part in match.groupValues[2].split(',')) {
@@ -449,13 +456,14 @@ object MonetHelper {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return color
         val activeTheme = Theme.getActiveTheme() ?: return color
         if (!activeTheme.inu_isMonet()) return color
-        return peerColorCache.getOrPut(color) {
-            try {
-                harmonize(color)
-            } catch (_: Exception) {
-                color
-            }
+        peerColorCache.get(color)?.let { return it }
+        val harmonized = try {
+            harmonize(color)
+        } catch (_: Exception) {
+            color
         }
+        peerColorCache.put(color, harmonized)
+        return harmonized
     }
 
     @JvmStatic
@@ -474,14 +482,15 @@ object MonetHelper {
     fun getAvatarTextColor(fallback: Int, background: Int, background2: Int): Int {
         if (!InuConfig.MATERIAL3_AVATARS.value || !(Theme.getActiveTheme()?.inu_isMonetNight() ?: false)) return fallback
         val cacheKey = (background.toLong() shl 32) or (background2.toLong() and 0xFFFFFFFFL)
-        return avatarTextColorCache.getOrPut(cacheKey) {
-            try {
-                val hct = Hct.fromInt(ColorUtils.blendARGB(background, background2, 0.5f))
-                Hct.from(hct.hue, max(hct.chroma, AVATAR_TEXT_MIN_CHROMA), AVATAR_TEXT_DARK_TONE).toInt()
-            } catch (_: Exception) {
-                fallback
-            }
+        avatarTextColorCache.get(cacheKey)?.let { return it }
+        val resolved = try {
+            val hct = Hct.fromInt(ColorUtils.blendARGB(background, background2, 0.5f))
+            Hct.from(hct.hue, max(hct.chroma, AVATAR_TEXT_MIN_CHROMA), AVATAR_TEXT_DARK_TONE).toInt()
+        } catch (_: Exception) {
+            fallback
         }
+        avatarTextColorCache.put(cacheKey, resolved)
+        return resolved
     }
 
     @JvmStatic
@@ -494,9 +503,9 @@ object MonetHelper {
     @JvmStatic
     fun getFileThumbTextColor(fallback: Int, thumbResId: Int): Int {
         if (!(Theme.getActiveTheme()?.inu_isMonetNight() ?: false)) return fallback
-        val background = fileThumbColorCache.getOrPut(thumbResId) {
+        val background = fileThumbColorCache.get(thumbResId) ?: run {
             val bitmap = (ApplicationLoader.applicationContext.getDrawable(thumbResId) as? BitmapDrawable)?.bitmap ?: return fallback
-            bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+            bitmap.getPixel(bitmap.width / 2, bitmap.height / 2).also { fileThumbColorCache.put(thumbResId, it) }
         }
         return getFileIconColor(fallback, background)
     }
@@ -507,13 +516,13 @@ object MonetHelper {
     }
 
     private fun getMonetSignature(): Long =
-        (getColor("a1_600").toLong() shl 32) or (getColor("n1_500").toLong() and 0xFFFFFFFFL)
+        (resolveColor("a1_600").toLong() shl 32) or (resolveColor("n1_500").toLong() and 0xFFFFFFFFL)
 
     fun refreshMonetThemeIfChanged() {
         val activeTheme: Theme.ThemeInfo? = Theme.getActiveTheme()
         if (activeTheme == null || !activeTheme.inu_isMonet()) {
             lastMonetSignature = null
-            peerColorCache.clear()
+            peerColorCache.evictAll()
             return
         }
 
@@ -528,7 +537,7 @@ object MonetHelper {
             return
         }
 
-        peerColorCache.clear()
+        peerColorCache.evictAll()
 
         // Theme.applyTheme + needSetDayNightTheme start a crossfade animator in ActionBarLayout,
         // and only its end callback clears Theme.animatingColors. Without a resumed activity there
@@ -572,7 +581,7 @@ object MonetHelper {
     fun setThemeMode(mode: ThemeMode) {
         val current = getThemeMode()
         if (current == mode) return
-        peerColorCache.clear()
+        peerColorCache.evictAll()
 
         // entering Monet from a non-Monet state: snapshot so DISABLED can restore it
         if (current == ThemeMode.DISABLED) {
