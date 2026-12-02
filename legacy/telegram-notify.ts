@@ -369,17 +369,14 @@ function toMtcuteKeyboard(rows: Array<Array<{ text: string, url: string }>>) {
   return BotKeyboard.inline(rows.map(row => row.map(b => BotKeyboard.url(b.text, b.url))))
 }
 
+function variantEmoji(variant: ApkInfo['variant']): string {
+  return variant === 'full' ? '⚡' : '🪶'
+}
+
 function formatArchPost(abi: Abi, apks: ApkInfo[], ctx: RunContext) {
   const runText = ctx.runNumber ? `#${ctx.runNumber}` : 'Workflow Run'
-  const mdMeta = [`**Commit:** [${ctx.shortSha}](${ctx.commitUrl})`, `**CI Run:** [${runText}](${ctx.runUrl})`]
-  const htmlMeta = [`<b>Commit:</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a>`, `<b>CI Run:</b> <a href="${ctx.runUrl}">${html.escape(runText)}</a>`]
-
-  if (ctx.releaseTag && ctx.isRelease) {
-    mdMeta.push(ctx.releasePublished ? `**Release:** [${ctx.releaseTag}](${ctx.releaseUrl})` : `**Release:** \`${ctx.releaseTag}\``)
-    htmlMeta.push(ctx.releasePublished
-      ? `<b>Release:</b> <a href="${ctx.releaseUrl}">${html.escape(ctx.releaseTag)}</a>`
-      : `<b>Release:</b> <code>${html.escape(ctx.releaseTag)}</code>`)
-  }
+  const mdMeta = [`🧬 **Commit:** [${ctx.shortSha}](${ctx.commitUrl})`, `⚙️ **CI Run:** [${runText}](${ctx.runUrl})`]
+  const htmlMeta = [`🧬 <b>Commit:</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a>`, `⚙️ <b>CI Run:</b> <a href="${ctx.runUrl}">${html.escape(runText)}</a>`]
 
   const attachments: Record<string, InputRichMessageMedia> = {}
   const docLines: string[] = []
@@ -394,14 +391,24 @@ function formatArchPost(abi: Abi, apks: ApkInfo[], ctx: RunContext) {
     docLines.push(`![](tg://document?id=${id} "SHA-256: ${apk.sha256}")`)
   }
 
-  const mdHeadline = ctx.isRelease ? `#Release${ctx.releaseTag ? ` ${ctx.releaseTag}` : ''} • ${abi}` : `#CI ${ctx.shortSha} • ${abi}`
+  const mdReleaseTag = ctx.releaseTag
+    ? (ctx.releasePublished ? ` [${ctx.releaseTag}](${ctx.releaseUrl})` : ` ${ctx.releaseTag}`)
+    : ''
+  const htmlReleaseTag = ctx.releaseTag
+    ? (ctx.releasePublished ? ` <a href="${ctx.releaseUrl}">${html.escape(ctx.releaseTag)}</a>` : ` ${html.escape(ctx.releaseTag)}`)
+    : ''
+  const mdHeadline = ctx.isRelease
+    ? `🚀 #Release${mdReleaseTag} • ${abi}`
+    : `🛠️ #CI [${ctx.shortSha}](${ctx.commitUrl}) • ${abi}`
   const htmlHeadline = ctx.isRelease
-    ? `<b>#Release${ctx.releaseTag ? ` ${html.escape(ctx.releaseTag)}` : ''}</b> • <code>${abi}</code>`
-    : `<b>#CI</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a> • <code>${abi}</code>`
+    ? `🚀 <b>#Release</b>${htmlReleaseTag} • <code>${abi}</code>`
+    : `🛠️ <b>#CI</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a> • <code>${abi}</code>`
+  const mdMetaFinal = ctx.isRelease ? mdMeta : mdMeta.slice(1)
+  const htmlMetaFinal = ctx.isRelease ? htmlMeta : htmlMeta.slice(1)
 
   return {
-    markdown: [mdHeadline, ctx.statusLine, mdMeta.join(' • '), ...docLines].filter(Boolean).join('\n\n'),
-    html: [htmlHeadline, ctx.statusLine ? html.escape(ctx.statusLine) : '', htmlMeta.join(' • ')].filter(Boolean).join('\n\n'),
+    markdown: [mdHeadline, ctx.statusLine, mdMetaFinal.join(' • '), ...docLines].filter(Boolean).join('\n\n'),
+    html: [htmlHeadline, ctx.statusLine ? html.escape(ctx.statusLine) : '', htmlMetaFinal.join(' • ')].filter(Boolean).join('\n\n'),
     attachments,
   }
 }
@@ -413,11 +420,15 @@ function formatMainPost(ctx: RunContext, postedArches: PostedArchRecord[], commi
     ? ordered.map(a => a.abi).join(', ')
     : (ctx.targetAbi === 'all' ? 'arm64-v8a, armeabi-v7a' : ctx.targetAbi)
 
-  const mdMeta = [`**Commit:** [${ctx.shortSha}](${ctx.commitUrl})`, `**CI Run:** [${runText}](${ctx.runUrl})`, `**Targets:** \`${archNames}\``]
-  const htmlMeta = [`<b>Commit:</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a>`, `<b>CI Run:</b> <a href="${ctx.runUrl}">${html.escape(runText)}</a>`, `<b>Targets:</b> <code>${html.escape(archNames)}</code>`]
-  if (ctx.releasePublished) {
-    mdMeta.unshift(`**Tag:** [${ctx.releaseTag}](${ctx.releaseUrl})`)
-    htmlMeta.unshift(`<b>Tag:</b> <a href="${ctx.releaseUrl}">${html.escape(ctx.releaseTag)}</a>`)
+  const mdMeta = [`⚙️ **CI Run:** [${runText}](${ctx.runUrl})`]
+  const htmlMeta = [`⚙️ <b>CI Run:</b> <a href="${ctx.runUrl}">${html.escape(runText)}</a>`]
+  if (ctx.isRelease) {
+    mdMeta.unshift(`🧬 **Commit:** [${ctx.shortSha}](${ctx.commitUrl})`)
+    htmlMeta.unshift(`🧬 <b>Commit:</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a>`)
+  }
+  if (ordered.length === 0) {
+    mdMeta.push(`🎯 **Targets:** \`${archNames}\``)
+    htmlMeta.push(`🎯 <b>Targets:</b> <code>${html.escape(archNames)}</code>`)
   }
 
   let mdBuilds = ''
@@ -427,20 +438,20 @@ function formatMainPost(ctx: RunContext, postedArches: PostedArchRecord[], commi
       const lines = a.variants.map((v) => {
         const label = variantLabel(v.variant)
         const target = v.url || a.url
-        return `> • ${target ? `[${label}](${target})` : label} (\`${v.sizeMb} MB\`)`
+        return `> • ${variantEmoji(v.variant)} ${target ? `[${label}](${target})` : label} (\`${v.sizeMb} MB\`)`
       })
-      return [`> **${a.abi}** (\`${ABI_BITS[a.abi]}\`)`, ...lines].join('\n')
+      return [`> 📱 **${a.abi}** (\`${ABI_BITS[a.abi]}\`)`, ...lines].join('\n')
     })
     const htmlBlocks = ordered.map((a) => {
       const lines = a.variants.map((v) => {
         const label = variantLabel(v.variant)
         const target = v.url || a.url
-        return `• ${target ? `<a href="${target}">${label}</a>` : label} (<code>${html.escape(v.sizeMb)} MB</code>)`
+        return `• ${variantEmoji(v.variant)} ${target ? `<a href="${target}">${label}</a>` : label} (<code>${html.escape(v.sizeMb)} MB</code>)`
       })
-      return `<b>${a.abi}</b> (<code>${ABI_BITS[a.abi]}</code>)\n${lines.join('\n')}`
+      return `📱 <b>${a.abi}</b> (<code>${ABI_BITS[a.abi]}</code>)\n${lines.join('\n')}`
     })
-    mdBuilds = `**Builds**\n\n${mdBlocks.join('\n>\n')}`
-    htmlBuilds = `<b>Builds</b>\n<blockquote>${htmlBlocks.join('\n\n')}</blockquote>`
+    mdBuilds = `📦 **Builds**\n\n${mdBlocks.join('\n>\n')}`
+    htmlBuilds = `📦 <b>Builds</b>\n<blockquote>${htmlBlocks.join('\n\n')}</blockquote>`
   }
 
   const mdCommitLines = commits.entries.map(c => `- [${c.hash}](${ctx.repoUrl}/commit/${c.hash}) • ${c.subject}`)
@@ -452,26 +463,26 @@ function formatMainPost(ctx: RunContext, postedArches: PostedArchRecord[], commi
   }
 
   const mdHeadline = ctx.isRelease
-    ? (ctx.releasePublished ? `#Release [${ctx.releaseTag}](${ctx.releaseUrl})` : `#Release${ctx.releaseTag ? ` ${ctx.releaseTag}` : ''}`)
-    : `#CI [${ctx.shortSha}](${ctx.commitUrl})`
+    ? (ctx.releasePublished ? `🚀 #Release [${ctx.releaseTag}](${ctx.releaseUrl})` : `🚀 #Release${ctx.releaseTag ? ` ${ctx.releaseTag}` : ''}`)
+    : `🛠️ #CI [${ctx.shortSha}](${ctx.commitUrl})`
   const htmlHeadline = ctx.isRelease
-    ? (ctx.releasePublished ? `<b>#Release</b> <a href="${ctx.releaseUrl}">${html.escape(ctx.releaseTag)}</a>` : `<b>#Release${ctx.releaseTag ? ` ${html.escape(ctx.releaseTag)}` : ''}</b>`)
-    : `<b>#CI</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a>`
+    ? (ctx.releasePublished ? `🚀 <b>#Release</b> <a href="${ctx.releaseUrl}">${html.escape(ctx.releaseTag)}</a>` : `🚀 <b>#Release${ctx.releaseTag ? ` ${html.escape(ctx.releaseTag)}` : ''}</b>`)
+    : `🛠️ <b>#CI</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a>`
 
   return {
     markdown: [
       mdHeadline,
-      ctx.statusLine ? `**Status**\n\n${ctx.statusLine}` : '',
+      ctx.statusLine ? `📢 **Status**\n\n${ctx.statusLine}` : '',
       mdMeta.join(' • '),
       mdBuilds,
-      `<details><summary>Merged commits (${commits.total})</summary>\n\n${mdCommitLines.join('\n')}\n</details>`,
+      `<details><summary>📝 Merged commits (${commits.total})</summary>\n\n${mdCommitLines.join('\n')}\n</details>`,
     ].filter(Boolean).join('\n\n'),
     html: [
       htmlHeadline,
-      ctx.statusLine ? `<b>Status</b>\n${html.escape(ctx.statusLine)}` : '',
+      ctx.statusLine ? `📢 <b>Status</b>\n${html.escape(ctx.statusLine)}` : '',
       htmlMeta.join(' • '),
       htmlBuilds,
-      `<b>Merged commits (${commits.total})</b>\n<blockquote expandable>${htmlCommitLines.join('\n')}</blockquote>`,
+      `📝 <b>Merged commits (${commits.total})</b>\n<blockquote expandable>${htmlCommitLines.join('\n')}</blockquote>`,
     ].filter(Boolean).join('\n\n'),
   }
 }
