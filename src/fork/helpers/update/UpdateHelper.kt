@@ -501,7 +501,7 @@ object UpdateHelper {
                 }
                 val (key, targets) = groups[groupIdx]
                 val username = targets.first().username
-                resolveApkInLinkedGroup(account, key.first, username, targets.map { it.msgId }.distinct(), variant, fullMsg) { resolved, err ->
+                resolveApkInLinkedGroup(account, key.first, username, targets.map { it.msgId }.distinct(), variant, summaryMsg) { resolved, err ->
                     if (resolved != null) callback(resolved, null)
                     else scanGroup(groupIdx + 1, firstError ?: err)
                 }
