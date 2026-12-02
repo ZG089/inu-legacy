@@ -18,6 +18,49 @@ allprojects { project ->
         }
     }
 
+    // build-support.patch evaluates defaultConfig.ndk.abiFilters eagerly during TMessagesProj script
+    // evaluation (before finalizeDsl runs), so only exportInuSqliteArm64v8a gets registered for full builds.
+    project.plugins.withId('com.android.library') {
+        project.afterEvaluate {
+            if (!project.tasks.names.contains('exportInuSqlite') || project.tasks.names.contains('exportInuSqliteArmeabiv7a')) {
+                return
+            }
+            def inuNdkVersion = project.rootProject.ext.inuNdkVersion
+            def objcopyName = System.getProperty('os.name').toLowerCase().contains('windows') ? 'llvm-objcopy.exe' : 'llvm-objcopy'
+            def objcopyProvider = project.extensions.getByName('androidComponents').sdkComponents.sdkDirectory.map { sdk ->
+                def prebuilt = new File(sdk.asFile, "ndk/$inuNdkVersion/toolchains/llvm/prebuilt").listFiles()?.find { it.isDirectory() }
+                if (prebuilt == null) {
+                    throw new org.gradle.api.GradleException("Missing NDK llvm prebuilt directory under ${sdk.asFile}/ndk/$inuNdkVersion")
+                }
+                new File(prebuilt, "bin/$objcopyName").absolutePath
+            }
+            def inputFile = project.file('jni/prebuild/lib/armeabi-v7a/libsqlite.a')
+            def outputFile = project.layout.buildDirectory.file('inuSqlite/armeabi-v7a/libsqlite.a').get().asFile
+            def armv7Sqlite = project.tasks.register('exportInuSqliteArmeabiv7a') {
+                inputs.file(inputFile)
+                outputs.file(outputFile)
+                doLast {
+                    outputFile.parentFile.mkdirs()
+                    def proc = new ProcessBuilder(
+                        objcopyProvider.get(),
+                        '--wildcard',
+                        '--set-symbol-visibility',
+                        'sqlite3_*=default',
+                        inputFile.absolutePath,
+                        outputFile.absolutePath
+                    ).inheritIO().start()
+                    def code = proc.waitFor()
+                    if (code != 0) {
+                        throw new org.gradle.api.GradleException("llvm-objcopy failed with exit code $code")
+                    }
+                }
+            }
+            project.tasks.named('exportInuSqlite').configure {
+                dependsOn = [armv7Sqlite]
+            }
+        }
+    }
+
     project.plugins.withId('com.android.application') {
         project.afterEvaluate {
             project.tasks.matching { it.name ==~ /buildInuNative.*/ }.configureEach { task ->
