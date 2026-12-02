@@ -1,5 +1,6 @@
 package desu.inugram.helpers.update
 
+import android.content.Context
 import android.content.DialogInterface
 import android.os.Build
 import android.os.Looper
@@ -18,6 +19,7 @@ import org.telegram.messenger.FileLoader
 import org.telegram.messenger.LocaleController
 import org.telegram.messenger.MessageObject
 import org.telegram.messenger.MessagesController
+import org.telegram.messenger.MessagesStorage
 import org.telegram.messenger.NotificationCenter
 import org.telegram.messenger.R
 import org.telegram.messenger.RichMessageLayout
@@ -44,6 +46,12 @@ object UpdateHelper {
     private const val GITHUB_REPO_UPSTREAM = "teidesu/inugram"
     private const val CHECK_INTERVAL_MS = 4L * 60 * 60 * 1000
     private const val INFLIGHT_TIMEOUT_MS = 60L * 1000
+    private const val HISTORY_FETCH_LIMIT = 20
+    private const val MAX_CANDIDATE_SCANS = 10
+    private const val META_PREFS = "inu_update_meta"
+    private const val KEY_PENDING_MSG_ID = "pending_msg_id"
+    private const val KEY_PENDING_CHANNEL_ID = "pending_channel_id"
+    private const val KEY_PENDING_CHANNEL_USERNAME = "pending_channel_username"
 
     val packageInfo by lazy {
         ApplicationLoader.applicationContext.packageManager.getPackageInfo(
@@ -79,6 +87,10 @@ object UpdateHelper {
 
     private val APK_RE = Regex("^inugram(?:-legacy)?-(.+?)-(\\d+)(?:-(pluginless|full))?(?:-(armeabi-v7a|arm64-v8a))?\\.apk$")
     private val SHORT_SHA_RE = Regex("-([0-9a-f]{7,40})$")
+    private val TG_MSG_URL_RE = Regex("""^https?://(?:t\.me|telegram\.me)/(?:(c)/(\d+)|([A-Za-z0-9_]{3,}))/(\d+)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
+
+    private fun metaPrefs() =
+        ApplicationLoader.applicationContext.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
 
     @Volatile
     private var inflight = false
@@ -166,6 +178,7 @@ object UpdateHelper {
         isPendingStart = false
         SharedConfig.pendingAppUpdate = null
         SharedConfig.saveConfig()
+        metaPrefs().edit().clear().apply()
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateAvailable, false)
     }
 
@@ -200,24 +213,33 @@ object UpdateHelper {
             refreshPendingAndStart(account)
             return
         }
-        val mc = MessagesController.getInstance(account)
-        // resolve first so the channel (with access_hash) is cached for getInputChannel
-        mc.userNameResolver.resolve(USERNAME) { peerId ->
-            AndroidUtilities.runOnUIThread {
-                if (!isPendingStart) return@runOnUIThread
-                if (peerId == null || peerId == 0L || peerId == Long.MAX_VALUE) {
-                    stopPendingStart()
-                    return@runOnUIThread
-                }
-                loadRichMessage(account, messageId) { msg ->
-                    if (!isPendingStart) return@loadRichMessage
-                    val freshDoc = msg?.let { extractApkInfo(it, currentVariant())?.document }
-                    if (msg == null || freshDoc == null) {
-                        beginLoad(account, doc, sourceMessageParent(messageId))
+        val prefs = metaPrefs()
+        val savedMsgId = prefs.getInt(KEY_PENDING_MSG_ID, 0)
+        val savedChannelId = if (savedMsgId == messageId) prefs.getLong(KEY_PENDING_CHANNEL_ID, 0L) else 0L
+        val savedUsername = if (savedMsgId == messageId) prefs.getString(KEY_PENDING_CHANNEL_USERNAME, null)?.ifEmpty { null } else null
+        val fallbackChannelId = savedChannelId.takeIf { it > 0L } ?: CHANNEL_ID
+        val fallbackUsername = if (savedChannelId > 0L) savedUsername else USERNAME
+
+        resolveChannel(account, fallbackChannelId, fallbackUsername) { resolvedChannelId, _ ->
+            if (!isPendingStart) return@resolveChannel
+            val targetChannelId = resolvedChannelId ?: fallbackChannelId
+            fetchChannelMessages(account, targetChannelId, listOf(messageId)) { msgs, _ ->
+                if (!isPendingStart) return@fetchChannelMessages
+                val msg = msgs?.firstOrNull { it.id == messageId }
+                fun startWith(loadedMsg: TLRPC.Message?) {
+                    if (!isPendingStart) return
+                    val freshDoc = loadedMsg?.let { extractApkInfo(it, currentVariant())?.document }
+                    if (loadedMsg == null || freshDoc == null) {
+                        beginLoad(account, doc, sourceMessageParent(targetChannelId, messageId))
                     } else {
-                        pendingSourceMessage = msg
-                        beginLoad(account, freshDoc, MessageObject(account, msg, false, false))
+                        pendingSourceMessage = loadedMsg
+                        beginLoad(account, freshDoc, MessageObject(account, loadedMsg, false, false))
                     }
+                }
+                if (msg?.rich_message?.part == true) {
+                    loadRichMessage(account, msg.id, targetChannelId) { full, _ -> startWith(full ?: msg) }
+                } else {
+                    startWith(msg)
                 }
             }
         }
@@ -247,7 +269,7 @@ object UpdateHelper {
         }
     }
 
-    private fun sourceMessageParent(messageId: Int) = "sent_${CHANNEL_ID}_${messageId}"
+    private fun sourceMessageParent(channelId: Long, messageId: Int) = "sent_${channelId}_${messageId}"
 
     private fun stopPendingStart() {
         isPendingStart = false
@@ -285,24 +307,24 @@ object UpdateHelper {
         }
         inflight = true
         inflightSince = now
-        searchReleases(account, 10) { messages, error ->
+        fetchUpdateCandidates(account) { messages, error ->
             if (messages == null) {
                 finishVariantSwitch(callback, VariantSwitchResult.Error(error.orEmpty()))
-                return@searchReleases
+                return@fetchUpdateCandidates
             }
-            val latest = messages.firstOrNull()
-            fun onLoaded(msg: TLRPC.Message?) {
-                val info = msg?.let {
-                    extractApkInfo(it, if (BuildConfig.INU_PLUGINLESS) "full" else "pluginless")
-                }
+            val targetVariant = if (BuildConfig.INU_PLUGINLESS) "full" else "pluginless"
+            resolveBestApkFromCandidates(account, messages, targetVariant) { resolved, resolveErr ->
                 finishVariantSwitch(
                     callback,
-                    if (msg == null || info == null || info.verCode < currentBuild().versionCode) VariantSwitchResult.Unavailable
-                    else VariantSwitchResult.Ready(VariantSwitch(info.document, msg)),
+                    when {
+                        resolved != null && resolved.apk.verCode >= currentBuild().versionCode ->
+                            VariantSwitchResult.Ready(VariantSwitch(resolved.apk.document, resolved.sourceMsg))
+                        resolved == null && resolveErr != null ->
+                            VariantSwitchResult.Error(resolveErr)
+                        else -> VariantSwitchResult.Unavailable
+                    },
                 )
             }
-            if (latest?.rich_message?.part == true) loadRichMessage(account, latest.id, ::onLoaded)
-            else onLoaded(latest)
         }
     }
 
@@ -332,31 +354,284 @@ object UpdateHelper {
         }
         inflight = true
         inflightSince = now
-        searchReleases(account, 10) { messages, error ->
+        fetchUpdateCandidates(account) { messages, error ->
             if (messages == null) {
                 finish(callback, CheckResult.Error(error.orEmpty()))
-                return@searchReleases
+                return@fetchUpdateCandidates
             }
-            val latest = messages.firstOrNull()
-            fun onLoaded(msg: TLRPC.Message?) {
-                val info = msg?.let { extractApkInfo(it, variant) }
+            resolveBestApkFromCandidates(account, messages, variant) { resolved, resolveErr ->
                 val current = currentBuild()
-                if (info == null || !isNewer(info, current)) {
+                if (resolved == null) {
+                    if (resolveErr != null) {
+                        finish(callback, CheckResult.Error(resolveErr))
+                    } else {
+                        // Do not clear a pre-existing valid pending banner if recent posts simply lacked this ABI/variant.
+                        finish(callback, CheckResult.UpToDate)
+                    }
+                    return@resolveBestApkFromCandidates
+                }
+                val info = resolved.apk
+                if (!isNewer(info, current)) {
+                    if (resolveErr != null) {
+                        finish(callback, CheckResult.Error(resolveErr))
+                        return@resolveBestApkFromCandidates
+                    }
                     clearPending()
                     finish(callback, CheckResult.UpToDate)
-                    return
+                    return@resolveBestApkFromCandidates
                 }
                 loadReleases(10, current.versionCode + 1..info.verCode) { releases ->
-                    val fallbackRelease = createRelease(msg, variant)
+                    val fallbackRelease = createRelease(resolved.summaryMsg, variant, info.verCode)
                     val allReleases = if (!releases.isNullOrEmpty()) releases else listOfNotNull(fallbackRelease)
                     writeStashedReleases(allReleases)
                     val mergedChangelog = mergeReleasesChangelog(allReleases)
-                    val updateObj = applyUpdate(msg, info, current, variant, mergedChangelog)
+                    val updateObj = applyUpdate(
+                        resolved.sourceMsg,
+                        resolved.sourceChannelId,
+                        resolved.sourceUsername,
+                        info,
+                        current,
+                        variant,
+                        mergedChangelog,
+                    )
                     finish(callback, CheckResult.Updated(updateObj))
                 }
             }
-            if (latest?.rich_message?.part == true) loadRichMessage(account, latest.id, ::onLoaded)
-            else onLoaded(latest)
+        }
+    }
+
+    private fun fetchUpdateCandidates(
+        account: Int,
+        callback: (messages: List<TLRPC.Message>?, error: String?) -> Unit,
+    ) {
+        val channel = InuConfig.UPDATE_CHANNEL.value
+        val mc = MessagesController.getInstance(account)
+        mc.userNameResolver.resolve(USERNAME) { peerId ->
+            if (peerId == null || peerId == 0L || peerId == Long.MAX_VALUE) {
+                AndroidUtilities.runOnUIThread { callback(null, "resolve failed") }
+                return@resolve
+            }
+            // Prefer channel history over TL_messages_search so newly posted releases aren't missed by search-index lag.
+            val req = TLRPC.TL_messages_getHistory().apply {
+                peer = mc.getInputPeer(peerId)
+                limit = HISTORY_FETCH_LIMIT
+            }
+            ConnectionsManager.getInstance(account).sendRequest(req) { resp, err ->
+                AndroidUtilities.runOnUIThread {
+                    if (err != null || resp !is TLRPC.messages_Messages) {
+                        callback(null, err?.text ?: "no response")
+                        return@runOnUIThread
+                    }
+                    mc.putUsers(resp.users, false)
+                    mc.putChats(resp.chats, false)
+                    val sorted = resp.messages.sortedByDescending { it.id }
+                    if (channel == InuConfig.UpdateChannelItem.CHANNEL_RELEASE) {
+                        val releases = sorted.filter { isReleasePost(it) }
+                        if (releases.isNotEmpty()) {
+                            callback(releases, null)
+                        } else {
+                            // History window may contain only CI builds; fall back to #release search.
+                            searchChannelMessages(account, USERNAME, "#release", 10, requireRich = false) { searched, searchErr ->
+                                if (searched == null) {
+                                    callback(null, searchErr ?: "no response")
+                                } else {
+                                    callback(searched.sortedByDescending { it.id }, null)
+                                }
+                            }
+                        }
+                    } else {
+                        val builds = sorted.filter { isReleasePost(it) || isCiPost(it) }
+                        callback(builds.ifEmpty { sorted }, null)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveBestApkFromCandidates(
+        account: Int,
+        candidates: List<TLRPC.Message>,
+        variant: String,
+        callback: (ResolvedApk?, String?) -> Unit,
+    ) {
+        val toScan = candidates.take(MAX_CANDIDATE_SCANS)
+        fun step(index: Int, firstError: String?) {
+            if (index >= toScan.size) {
+                callback(null, firstError)
+                return
+            }
+            resolveApkForMessage(account, CHANNEL_ID, USERNAME, toScan[index], variant) { resolved, err ->
+                if (resolved != null) {
+                    callback(resolved, firstError)
+                } else {
+                    step(index + 1, firstError ?: err)
+                }
+            }
+        }
+        step(0, null)
+    }
+
+    private fun resolveApkForMessage(
+        account: Int,
+        summaryChannelId: Long,
+        summaryUsername: String?,
+        initialMsg: TLRPC.Message,
+        variant: String,
+        callback: (ResolvedApk?, String?) -> Unit,
+    ) {
+        fun onSummaryLoaded(summaryMsg: TLRPC.Message?, summaryErr: String?) {
+            if (summaryMsg == null) {
+                callback(null, summaryErr ?: "Failed to load message")
+                return
+            }
+            extractApkInfo(summaryMsg, variant)?.let { apk ->
+                callback(ResolvedApk(summaryChannelId, summaryUsername, summaryMsg, apk, summaryMsg), null)
+                return
+            }
+            val links = extractTelegramLinks(summaryMsg)
+            if (links.isEmpty()) {
+                callback(null, null)
+                return
+            }
+            val groups = links.groupBy { it.channelId to it.username?.lowercase() }.entries.toList()
+            fun scanGroup(groupIdx: Int, firstError: String?) {
+                if (groupIdx >= groups.size) {
+                    callback(null, firstError)
+                    return
+                }
+                val (key, targets) = groups[groupIdx]
+                val username = targets.first().username
+                resolveApkInLinkedGroup(account, key.first, username, targets.map { it.msgId }.distinct(), variant, fullMsg) { resolved, err ->
+                    if (resolved != null) callback(resolved, null)
+                    else scanGroup(groupIdx + 1, firstError ?: err)
+                }
+            }
+            scanGroup(0, null)
+        }
+        if (initialMsg.rich_message?.part == true) {
+            loadRichMessage(account, initialMsg.id, summaryChannelId, ::onSummaryLoaded)
+        } else {
+            onSummaryLoaded(initialMsg, null)
+        }
+    }
+
+    private fun resolveApkInLinkedGroup(
+        account: Int,
+        channelId: Long?,
+        username: String?,
+        msgIds: List<Int>,
+        variant: String,
+        summaryMsg: TLRPC.Message,
+        callback: (ResolvedApk?, String?) -> Unit,
+    ) {
+        resolveChannel(account, channelId, username) { resolvedChannelId, resolveErr ->
+            if (resolvedChannelId == null) {
+                callback(null, resolveErr)
+                return@resolveChannel
+            }
+            fetchChannelMessages(account, resolvedChannelId, msgIds) { fetched, fetchErr ->
+                if (fetched == null) {
+                    callback(null, fetchErr)
+                    return@fetchChannelMessages
+                }
+                val byId = fetched.associateBy { it.id }
+                fun scanMsg(idIdx: Int, firstError: String?) {
+                    if (idIdx >= msgIds.size) {
+                        callback(null, firstError)
+                        return
+                    }
+                    val linked = byId[msgIds[idIdx]] ?: run {
+                        scanMsg(idIdx + 1, firstError)
+                        return
+                    }
+                    extractApkInfo(linked, variant)?.let { apk ->
+                        callback(ResolvedApk(resolvedChannelId, username, linked, apk, summaryMsg), null)
+                        return
+                    }
+                    if (linked.rich_message?.part == true) {
+                        loadRichMessage(account, linked.id, resolvedChannelId) { fullLinked, richErr ->
+                            val info = fullLinked?.let { extractApkInfo(it, variant) }
+                            if (fullLinked != null && info != null) {
+                                callback(ResolvedApk(resolvedChannelId, username, fullLinked, info, summaryMsg), null)
+                            } else {
+                                scanMsg(idIdx + 1, firstError ?: richErr)
+                            }
+                        }
+                    } else {
+                        scanMsg(idIdx + 1, firstError)
+                    }
+                }
+                scanMsg(0, null)
+            }
+        }
+    }
+
+    private fun resolveChannel(
+        account: Int,
+        channelId: Long?,
+        username: String?,
+        callback: (Long?, String?) -> Unit,
+    ) {
+        val mc = MessagesController.getInstance(account)
+        if (!username.isNullOrEmpty()) {
+            mc.userNameResolver.resolve(username) { id ->
+                AndroidUtilities.runOnUIThread {
+                    if (id == null || id == 0L || id == Long.MAX_VALUE) {
+                        callback(null, "resolve failed")
+                    } else {
+                        callback(if (id < 0) -id else id, null)
+                    }
+                }
+            }
+            return
+        }
+        if (channelId == null || channelId <= 0L) {
+            callback(null, "missing channel")
+            return
+        }
+        if (mc.getChat(channelId) != null) {
+            callback(channelId, null)
+            return
+        }
+        Utilities.globalQueue.postRunnable {
+            val cached = MessagesStorage.getInstance(account).getChatSync(channelId)
+            AndroidUtilities.runOnUIThread {
+                if (cached != null) mc.putChat(cached, true)
+                callback(channelId, null)
+            }
+        }
+    }
+
+    private fun fetchChannelMessages(
+        account: Int,
+        channelId: Long,
+        ids: List<Int>,
+        callback: (List<TLRPC.Message>?, String?) -> Unit,
+    ) {
+        if (ids.isEmpty()) {
+            callback(emptyList(), null)
+            return
+        }
+        val mc = MessagesController.getInstance(account)
+        val inputChannel = mc.getInputChannel(channelId)
+        if (inputChannel == null || inputChannel.channel_id == 0L) {
+            callback(null, "channel not found")
+            return
+        }
+        val req = TLRPC.TL_channels_getMessages().apply {
+            channel = inputChannel
+            id.addAll(ids)
+        }
+        ConnectionsManager.getInstance(account).sendRequest(req) { resp, err ->
+            AndroidUtilities.runOnUIThread {
+                if (err != null || resp !is TLRPC.messages_Messages) {
+                    callback(null, err?.text ?: "no response")
+                } else {
+                    mc.putUsers(resp.users, false)
+                    mc.putChats(resp.chats, false)
+                    callback(resp.messages, null)
+                }
+            }
         }
     }
 
@@ -365,6 +640,7 @@ object UpdateHelper {
         username: String,
         query: String,
         limit: Int,
+        requireRich: Boolean = true,
         callback: (messages: List<TLRPC.Message>?, error: String?) -> Unit,
     ) {
         val mc = MessagesController.getInstance(account)
@@ -384,52 +660,10 @@ object UpdateHelper {
                     if (err != null || resp !is TLRPC.messages_Messages) {
                         callback(null, err?.text ?: "no response")
                     } else {
-                        callback(resp.messages.filter { it.rich_message != null }, null)
+                        val msgs = if (requireRich) resp.messages.filter { it.rich_message != null } else resp.messages
+                        callback(msgs, null)
                     }
                 }
-            }
-        }
-    }
-
-    private fun searchReleases(
-        account: Int,
-        limit: Int,
-        callback: (messages: List<TLRPC.Message>?, error: String?) -> Unit,
-    ) {
-        val channel = InuConfig.UPDATE_CHANNEL.value
-        if (channel == InuConfig.UpdateChannelItem.CHANNEL_RELEASE) {
-            searchChannelMessages(account, USERNAME, "#release", limit) { messages, error ->
-                callback(messages?.sortedByDescending { it.id }, error)
-            }
-        } else {
-            // CI channel: search both #CI and #release to find the newest build
-            var ciMessages: List<TLRPC.Message>? = null
-            var releaseMessages: List<TLRPC.Message>? = null
-            var ciError: String? = null
-            var releaseError: String? = null
-            var pending = 2
-
-            fun onDone() {
-                if (--pending > 0) return
-                if (ciMessages == null && releaseMessages == null) {
-                    callback(null, ciError ?: releaseError ?: "no response")
-                    return
-                }
-                val all = (ciMessages.orEmpty() + releaseMessages.orEmpty())
-                    .distinctBy { it.id }
-                    .sortedByDescending { it.id }
-                callback(all, null)
-            }
-
-            searchChannelMessages(account, USERNAME, "#CI", limit) { msgs, err ->
-                ciMessages = msgs
-                ciError = err
-                onDone()
-            }
-            searchChannelMessages(account, USERNAME, "#release", limit) { msgs, err ->
-                releaseMessages = msgs
-                releaseError = err
-                onDone()
             }
         }
     }
@@ -479,7 +713,7 @@ object UpdateHelper {
                     }
                     messages.forEachIndexed { index, msg ->
                         if (msg.rich_message?.part == true) {
-                            loadRichMessage(account, msg.id, resolvedChannelId) { onLoaded(index, it) }
+                            loadRichMessage(account, msg.id, resolvedChannelId) { full, _ -> onLoaded(index, full) }
                         } else {
                             onLoaded(index, msg)
                         }
@@ -551,9 +785,8 @@ object UpdateHelper {
         }
     }
 
-    private fun createRelease(msg: TLRPC.Message, variant: String): Release? {
-        val info = extractApkInfo(msg, variant)
-        val verCode = info?.verCode ?: extractVersionFromMessage(msg) ?: return null
+    private fun createRelease(msg: TLRPC.Message, variant: String, verCodeOverride: Int? = null): Release? {
+        val verCode = verCodeOverride ?: extractApkInfo(msg, variant)?.verCode ?: extractVersionFromMessage(msg) ?: return null
         val changelog = extractChangelog(msg, variant)
         return Release(verCode, changelog)
     }
@@ -1093,18 +1326,20 @@ object UpdateHelper {
     }
 
     // search results may hold a truncated rich message without all of its documents
-    private fun loadRichMessage(account: Int, messageId: Int, callback: (TLRPC.Message?) -> Unit) {
-        loadRichMessage(account, messageId, CHANNEL_ID, callback)
-    }
-
-    private fun loadRichMessage(account: Int, messageId: Int, channelId: Long, callback: (TLRPC.Message?) -> Unit) {
+    private fun loadRichMessage(
+        account: Int,
+        messageId: Int,
+        channelId: Long,
+        callback: (TLRPC.Message?, String?) -> Unit,
+    ) {
         val req = TL_iv.getRichMessage().apply {
             peer = MessagesController.getInstance(account).getInputPeer(-channelId)
             id = messageId
         }
-        ConnectionsManager.getInstance(account).sendRequest(req) { resp, _ ->
+        ConnectionsManager.getInstance(account).sendRequest(req) { resp, err ->
             AndroidUtilities.runOnUIThread {
-                callback((resp as? TLRPC.messages_Messages)?.messages?.firstOrNull { it.id == messageId })
+                val msg = (resp as? TLRPC.messages_Messages)?.messages?.firstOrNull { it.id == messageId }
+                callback(msg, if (msg == null) (err?.text ?: "empty rich message") else null)
             }
         }
     }
@@ -1113,41 +1348,40 @@ object UpdateHelper {
         if (!InuConfig.UPDATES_ENABLED.value) return
         if (BuildConfig.INU_BUILD_TYPE == "debug") return
         if (msg.peer_id?.channel_id != CHANNEL_ID) return
-        val rich = msg.rich_message ?: return
-        if (InuConfig.UPDATE_CHANNEL.value == InuConfig.UpdateChannelItem.CHANNEL_RELEASE) {
-            val text = msg.message.orEmpty()
-            val isRelease = text.contains("#release", ignoreCase = true) ||
-                rich.blocks.orEmpty().any { block ->
-                    when (block) {
-                        is TL_iv.pageBlockParagraph -> RichMessageLayout.getString(block.text).contains("#release", ignoreCase = true)
-                        else -> false
-                    }
-                }
-            if (!isRelease) return
+        if (InuConfig.UPDATE_CHANNEL.value == InuConfig.UpdateChannelItem.CHANNEL_RELEASE && !isReleasePost(msg)) {
+            return
         }
-        fun onLoaded(full: TLRPC.Message?) {
-            val variant = currentVariant()
-            val info = full?.let { extractApkInfo(it, variant) } ?: return
-            val current = currentBuild()
-            if (!isNewer(info, current)) return
-            loadReleases(10, current.versionCode + 1..info.verCode) { releases ->
-                val fallbackRelease = createRelease(full, variant)
-                val allReleases = if (!releases.isNullOrEmpty()) releases else listOfNotNull(fallbackRelease)
-                writeStashedReleases(allReleases)
-                val mergedChangelog = mergeReleasesChangelog(allReleases)
-                applyUpdate(full, info, current, variant, mergedChangelog)
-                revealPendingUpdate()
-                InuConfig.UPDATE_LAST_CHECK_MS.value = System.currentTimeMillis()
-            }
-        }
+        val variant = currentVariant()
         AndroidUtilities.runOnUIThread {
-            if (rich.part) loadRichMessage(account, msg.id, ::onLoaded)
-            else onLoaded(msg)
+            resolveApkForMessage(account, CHANNEL_ID, USERNAME, msg, variant) { resolved, _ ->
+                if (resolved == null) return@resolveApkForMessage
+                val current = currentBuild()
+                if (!isNewer(resolved.apk, current)) return@resolveApkForMessage
+                loadReleases(10, current.versionCode + 1..resolved.apk.verCode) { releases ->
+                    val fallbackRelease = createRelease(resolved.summaryMsg, variant, resolved.apk.verCode)
+                    val allReleases = if (!releases.isNullOrEmpty()) releases else listOfNotNull(fallbackRelease)
+                    writeStashedReleases(allReleases)
+                    val mergedChangelog = mergeReleasesChangelog(allReleases)
+                    applyUpdate(
+                        resolved.sourceMsg,
+                        resolved.sourceChannelId,
+                        resolved.sourceUsername,
+                        resolved.apk,
+                        current,
+                        variant,
+                        mergedChangelog,
+                    )
+                    revealPendingUpdate()
+                    InuConfig.UPDATE_LAST_CHECK_MS.value = System.currentTimeMillis()
+                }
+            }
         }
     }
 
     private fun applyUpdate(
         msg: TLRPC.Message,
+        sourceChannelId: Long,
+        sourceUsername: String?,
         info: ApkInfo,
         current: CurrentBuild,
         variant: String,
@@ -1170,14 +1404,20 @@ object UpdateHelper {
         SharedConfig.pendingAppUpdate = updateObj
         SharedConfig.pendingAppUpdateBuildVersion = current.versionCode
         SharedConfig.saveConfig()
+        metaPrefs().edit()
+            .putInt(KEY_PENDING_MSG_ID, msg.id)
+            .putLong(KEY_PENDING_CHANNEL_ID, sourceChannelId)
+            .putString(KEY_PENDING_CHANNEL_USERNAME, sourceUsername.orEmpty())
+            .apply()
         pendingBetaUpdate = BetaUpdate(info.appVerName, info.verCode, null)
         pendingSourceMessage = msg
         return updateObj
     }
 
     private fun extractChangelog(msg: TLRPC.Message, variant: String): TL_iv.RichMessage {
+        val rich = msg.rich_message ?: return markdownToRichMessage(msg.message.orEmpty())
         var skipping = false
-        val blocks = msg.rich_message.blocks.filterIsInstance<TL_iv.pageBlockDetails>().firstOrNull()?.blocks.orEmpty().filterTo(ArrayList()) {
+        val blocks = rich.blocks.orEmpty().filterIsInstance<TL_iv.pageBlockDetails>().firstOrNull()?.blocks.orEmpty().filterTo(ArrayList()) {
             if (it is TL_iv.pageBlockHeading2) {
                 skipping = variant == "pluginless" && RichMessageLayout.getString(it.text).trim() == "Plugins"
             }
@@ -1185,8 +1425,116 @@ object UpdateHelper {
         }
         return TL_iv.RichMessage().apply {
             this.blocks = blocks
-            photos = msg.rich_message.photos
-            documents = msg.rich_message.documents
+            photos = rich.photos
+            documents = rich.documents
+        }
+    }
+
+    private fun isReleasePost(msg: TLRPC.Message): Boolean =
+        messageContainsTag(msg, "#release")
+
+    private fun isCiPost(msg: TLRPC.Message): Boolean =
+        messageContainsTag(msg, "#ci")
+
+    private fun messageContainsTag(msg: TLRPC.Message, tag: String): Boolean {
+        if (msg.message.orEmpty().contains(tag, ignoreCase = true)) return true
+        return msg.rich_message?.blocks.orEmpty().any { block ->
+            block.text?.let { RichMessageLayout.getString(it).contains(tag, ignoreCase = true) } == true
+        }
+    }
+
+    private fun extractTelegramLinks(msg: TLRPC.Message): List<LinkedTarget> {
+        val rawUrls = ArrayList<String>()
+        for (block in msg.rich_message?.blocks.orEmpty()) {
+            collectBlockUrls(block, rawUrls)
+        }
+        val text = msg.message.orEmpty()
+        for (entity in msg.entities.orEmpty()) {
+            when (entity) {
+                is TLRPC.TL_messageEntityTextUrl -> {
+                    val url = entity.url.orEmpty()
+                    if (url.isNotEmpty()) rawUrls.add(url)
+                }
+                is TLRPC.TL_messageEntityUrl -> {
+                    val start = entity.offset
+                    val end = entity.offset + entity.length
+                    if (start >= 0 && end <= text.length && start < end) {
+                        rawUrls.add(text.substring(start, end))
+                    }
+                }
+            }
+        }
+        val seen = HashSet<String>()
+        val result = ArrayList<LinkedTarget>()
+        for (url in rawUrls) {
+            val target = parseTelegramLink(url) ?: continue
+            val key = "${target.channelId ?: target.username?.lowercase()}:${target.msgId}"
+            if (seen.add(key)) {
+                result.add(target)
+            }
+        }
+        return result
+    }
+
+    private fun collectBlockUrls(block: TL_iv.PageBlock?, out: MutableList<String>) {
+        if (block == null) return
+        collectRichTextUrls(block.text, out)
+        when (block) {
+            is TL_iv.pageBlockBlockquote -> collectRichTextUrls(block.caption, out)
+            is TL_iv.pageBlockBlockquoteBlocks -> {
+                collectRichTextUrls(block.caption, out)
+                for (child in block.blocks.orEmpty()) collectBlockUrls(child, out)
+            }
+            is TL_iv.pageBlockDetails -> {
+                collectRichTextUrls(block.title, out)
+                for (child in block.blocks.orEmpty()) collectBlockUrls(child, out)
+            }
+            is TL_iv.pageBlockList -> {
+                for (item in block.items.orEmpty()) {
+                    when (item) {
+                        is TL_iv.TL_pageListItemText -> collectRichTextUrls(item.text, out)
+                        is TL_iv.TL_pageListItemBlocks -> item.blocks.orEmpty().forEach { collectBlockUrls(it, out) }
+                    }
+                }
+            }
+            is TL_iv.pageBlockOrderedList -> {
+                for (item in block.items.orEmpty()) {
+                    when (item) {
+                        is TL_iv.TL_pageListOrderedItemText -> collectRichTextUrls(item.text, out)
+                        is TL_iv.TL_pageListOrderedItemBlocks -> item.blocks.orEmpty().forEach { collectBlockUrls(it, out) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun collectRichTextUrls(rt: TL_iv.RichText?, out: MutableList<String>) {
+        if (rt == null) return
+        if (!rt.url.isNullOrEmpty()) {
+            out.add(rt.url)
+        }
+        if (rt is TL_iv.textDiff) {
+            collectRichTextUrls(rt.text, out)
+            collectRichTextUrls(rt.old_text, out)
+        } else {
+            collectRichTextUrls(rt.text, out)
+        }
+        for (child in rt.texts.orEmpty()) {
+            collectRichTextUrls(child, out)
+        }
+    }
+
+    private fun parseTelegramLink(url: String): LinkedTarget? {
+        val m = TG_MSG_URL_RE.matchEntire(url.trim()) ?: return null
+        val msgId = m.groupValues[4].toIntOrNull() ?: return null
+        if (msgId <= 0) return null
+        return if (m.groupValues[1].isNotEmpty()) {
+            val channelId = m.groupValues[2].toLongOrNull() ?: return null
+            LinkedTarget(channelId = channelId, username = null, msgId = msgId)
+        } else {
+            val username = m.groupValues[3]
+            val channelId = if (username.equals(USERNAME, ignoreCase = true)) CHANNEL_ID else null
+            LinkedTarget(channelId = channelId, username = username, msgId = msgId)
         }
     }
 
@@ -1214,7 +1562,8 @@ object UpdateHelper {
 
     private fun extractApkInfo(msg: TLRPC.Message, variant: String): ApkInfo? {
         val abi = currentAbi()
-        val (match, doc) = msg.rich_message?.documents.orEmpty().firstNotNullOfOrNull { doc ->
+        val docs = msg.rich_message?.documents.orEmpty() + listOfNotNull(msg.media?.document)
+        val (match, doc) = docs.firstNotNullOfOrNull { doc ->
             APK_RE.matchEntire(FileLoader.getDocumentFileName(doc))
                 ?.takeIf {
                     val apkVariant = if (it.groupValues[3] == "pluginless") "pluginless" else "full"
@@ -1255,6 +1604,20 @@ object UpdateHelper {
     )
 
     class Release(val verCode: Int, val changelog: TL_iv.RichMessage)
+
+    private data class LinkedTarget(
+        val channelId: Long?,
+        val username: String?,
+        val msgId: Int,
+    )
+
+    private data class ResolvedApk(
+        val sourceChannelId: Long,
+        val sourceUsername: String?,
+        val sourceMsg: TLRPC.Message,
+        val apk: ApkInfo,
+        val summaryMsg: TLRPC.Message,
+    )
 
     private data class ApkInfo(
         val verCode: Int,
