@@ -151,9 +151,102 @@ prune_dropped_upstream_patches() {
   done < <(git ls-files -- 'patches/*.patch')
 }
 
-resolve_replay_conflicts() {
-  local commit_ref=$1
+checkout_from_side() {
+  local ref=$1 path=$2
+  if git cat-file -e "${ref}:${path}" 2>/dev/null; then
+    git checkout "$ref" -- "$path"
+    git add "$path"
+  else
+    git rm -qf -- "$path"
+  fi
+}
+
+# Applies just commit $commit_ref's series additions/removals onto the current index series (for rebase),
+# or rebuilds upstream_sha's series preserving fork additions and removals (for merge).
+rebuild_series_for_rebase() {
+  local commit_ref=$1 cur_series prev_series new_series added removed line
+  cur_series=$(git show HEAD:series)
+  prev_series=$(git show "${commit_ref}^:series" 2>/dev/null || true)
+  new_series=$(git show "${commit_ref}:series")
+
+  removed=$(comm -23 \
+    <(printf '%s\n' "$prev_series" | sed '/^$/d' | sort -u) \
+    <(printf '%s\n' "$new_series" | sed '/^$/d' | sort -u))
+  added=$(grep -vxFf <(printf '%s\n' "$prev_series" "$cur_series" | sed '/^$/d') <<<"$new_series" | sed '/^$/d' || true)
+
+  {
+    if [ -n "$removed" ]; then
+      printf '%s\n' "$cur_series" | grep -vxF -f <(printf '%s\n' "$removed") || true
+    else
+      printf '%s\n' "$cur_series"
+    fi
+    [ -z "$added" ] || printf '%s\n' "$added"
+  } | sed '/^$/d' > series
+  git add series
+}
+
+merge_stages_union() {
+  local path=$1 validate=${2:-false} s tmpdir base_f ours_f theirs_f rc=0
+  for s in 1 2 3; do
+    git cat-file -e ":${s}:${path}" 2>/dev/null || return 1
+  done
+  tmpdir=$(mktemp -d)
+  base_f="$tmpdir/base"
+  ours_f="$tmpdir/ours"
+  theirs_f="$tmpdir/theirs"
+  git show ":1:${path}" > "$base_f"
+  git show ":2:${path}" > "$ours_f"
+  git show ":3:${path}" > "$theirs_f"
+  if ! git merge-file --union "$ours_f" "$base_f" "$theirs_f" >/dev/null 2>&1; then
+    rc=1
+  elif [ "$validate" = xml ]; then
+    command -v python3 >/dev/null 2>&1 || rc=1
+    if [ "$rc" -eq 0 ] && ! python3 - "$ours_f" <<'PY'
+import sys, xml.etree.ElementTree as ET
+path = sys.argv[1]
+with open(path, 'r', encoding='utf-8') as f:
+    data = f.read()
+try:
+    root = ET.fromstring(data)
+except ET.ParseError:
+    sys.exit(1)
+orig_count = len(root)
+seen = {}
+for child in list(root):
+    name = child.attrib.get('name')
+    if not name:
+        continue
+    key = (child.tag, name)
+    raw = ET.tostring(child, encoding='unicode').strip()
+    if key in seen:
+        if seen[key] != raw:
+            sys.exit(1)
+        root.remove(child)
+    else:
+        seen[key] = raw
+if len(root) < orig_count:
+    ET.indent(root, space='    ')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('<?xml version="1.0" encoding="utf-8"?>\n')
+        f.write(ET.tostring(root, encoding='unicode'))
+        f.write('\n')
+PY
+    then
+      rc=1
+    fi
+  fi
+  if [ "$rc" -eq 0 ]; then
+    cp "$ours_f" "$path"
+    git add "$path"
+  fi
+  rm -rf "$tmpdir"
+  return "$rc"
+}
+
+resolve_conflicts() {
+  local mode_kind=$1 fork_ref=$2
   local unresolved f handled_all=true
+
   unresolved=$(git diff --name-only --diff-filter=U)
   [ -n "$unresolved" ] || return 0
 
@@ -161,24 +254,30 @@ resolve_replay_conflicts() {
     [ -n "$f" ] || continue
     case "$f" in
       series)
-        rebuild_series "$commit_ref"
-        ;;
-      .github/workflows/* | README.md)
-        if git cat-file -e "$commit_ref:$f" 2>/dev/null; then
-          git checkout --theirs -- "$f"
-          git add "$f"
+        if [ "$mode_kind" = rebase ]; then
+          rebuild_series_for_rebase "$fork_ref"
         else
-          git rm -qf -- "$f"
+          rebuild_series "$fork_ref"
         fi
+        ;;
+      .github/workflows/* | README.md | legacy/*)
+        checkout_from_side "$fork_ref" "$f"
         ;;
       changelogs/*)
         if git cat-file -e "$upstream_sha:$f" 2>/dev/null; then
-          git checkout --ours -- "$f"
-          git add "$f"
+          checkout_from_side "$upstream_sha" "$f"
         else
-          git checkout --theirs -- "$f"
-          git add "$f"
+          checkout_from_side "$fork_ref" "$f"
         fi
+        ;;
+      upstream-commit)
+        checkout_from_side "$upstream_sha" "$f"
+        ;;
+      .gitignore | .gitattributes)
+        merge_stages_union "$f" || handled_all=false
+        ;;
+      src/res/values*/strings*.xml)
+        merge_stages_union "$f" xml || handled_all=false
         ;;
       *)
         handled_all=false
@@ -189,14 +288,15 @@ resolve_replay_conflicts() {
   [ "$handled_all" = true ] || return 1
 }
 
+requested_mode=$mode
 if [ "$mode" = auto ]; then
-  if [ "${GITHUB_ACTIONS:-false}" = true ] && [ "${HAS_SYNC_TOKEN:-false}" != true ]; then
-    if git diff --name-only "$base..$orig_head" -- .github/workflows/ | grep -q .; then
-      mode='merge'
-      echo '::notice::SYNC_TOKEN is not set and fork commits touch .github/workflows/; using safe merge fallback instead of force-pushing rebased workflow commits (GITHUB_TOKEN lacks workflows permission).'
-    else
-      mode='rebase'
-    fi
+  if [ "${GITHUB_ACTIONS:-false}" = true ] && [ "${HAS_SYNC_TOKEN:-false}" != true ] &&
+    git diff --name-only "$base..$orig_head" -- .github/workflows/ | grep -q .; then
+    mode='merge'
+    echo '::notice::SYNC_TOKEN is not set and fork commits touch .github/workflows/; using safe merge fallback instead of force-pushing rebased workflow commits (GITHUB_TOKEN lacks workflows permission).'
+  elif [ "$(git rev-list --count --first-parent --merges "$base..$orig_head")" -gt 0 ]; then
+    mode='merge'
+    echo '::notice::Prior merge commits detected in fork history; using merge mode to preserve merge resolutions.'
   else
     mode='rebase'
   fi
@@ -207,73 +307,88 @@ if [ "$new_commits" -eq 0 ]; then
   exit 0
 fi
 
-git checkout -q -B "$staging_branch" "$orig_head"
-
-push_args=()
-if [ "$mode" = rebase ]; then
+run_rebase() {
+  local c subj remaining
+  git checkout -q -B "$staging_branch" "$upstream_sha"
   echo "==> Rebasing $branch onto $ref ($new_commits new upstream commit(s))"
   mapfile -t fork_commits < <(git rev-list --reverse --first-parent --no-merges "$base..$orig_head")
 
-  git reset --hard -q "$upstream_sha"
-  if [ ${#fork_commits[@]} -gt 0 ]; then
-    for c in "${fork_commits[@]}"; do
-      subj=$(git log -1 --format=%s "$c")
-      if ! git cherry-pick --allow-empty "$c" >/dev/null 2>&1; then
-        if ! resolve_replay_conflicts "$c"; then
-          remaining=$(git diff --name-only --diff-filter=U | paste -sd' ')
-          echo "::error::rebase conflict while replaying ${c:0:8} ($subj): $remaining" >&2
-          exit 1
-        fi
-        if git diff --cached --quiet; then
-          git cherry-pick --skip >/dev/null 2>&1 || true
-        else
-          git cherry-pick --continue --no-edit >/dev/null
-        fi
+  for c in "${fork_commits[@]}"; do
+    subj=$(git log -1 --format=%s "$c")
+    if ! git -c core.hooksPath=/dev/null cherry-pick --allow-empty "$c" >/dev/null 2>&1; then
+      if ! resolve_conflicts rebase "$c"; then
+        remaining=$(git diff --name-only --diff-filter=U | paste -sd' ')
+        echo "::warning::rebase conflict while replaying ${c:0:8} ($subj): $remaining" >&2
+        git cherry-pick --abort >/dev/null 2>&1 || true
+        return 1
       fi
-      # Drop empty commits whose changes already landed upstream
-      if [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD~1^{tree}')" ]; then
-        git reset --hard -q HEAD~1
+      if git diff --cached --quiet; then
+        git cherry-pick --skip >/dev/null 2>&1 || true
+      else
+        git -c core.hooksPath=/dev/null cherry-pick --continue --no-edit >/dev/null
       fi
-    done
-  fi
+    fi
+    # Drop empty commits whose changes already landed upstream
+    if [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD~1^{tree}')" ]; then
+      git reset --soft -q HEAD~1
+    fi
+  done
 
+  prune_dropped_upstream_patches
+  if ! git diff --cached --quiet; then
+    git -c core.hooksPath=/dev/null commit --no-verify -q -m "sync: prune dropped upstream patches"
+  fi
   sync_missing_release_changelog
   push_args=(--force-with-lease="${branch}:${orig_head}")
-else
+  return 0
+}
+
+run_merge() {
+  local f unresolved
+  git checkout -q -B "$staging_branch" "$orig_head"
   echo "==> Merging $ref into $branch ($new_commits new upstream commit(s))"
   git merge --no-commit --no-ff "$upstream_sha" >/dev/null 2>&1 || true
-  [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] || { echo "::error::git merge did not enter merge state" >&2; exit 1; }
+  [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] || { echo "::error::git merge did not enter merge state" >&2; return 1; }
 
   # Keep fork workflows intact so GITHUB_TOKEN can push
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    if git cat-file -e "$orig_head:$f" 2>/dev/null; then
-      git checkout "$orig_head" -- "$f"
-    else
-      git rm -qf -- "$f"
-    fi
+    checkout_from_side "$orig_head" "$f"
   done < <({ git diff --name-only "$orig_head" -- .github/workflows; git ls-files -u -- .github/workflows | cut -f2; } | sort -u)
 
-  # Keep fork README on conflict
-  if git ls-files -u -- README.md | grep -q .; then
-    git checkout --ours -- README.md
-    git add README.md
-  fi
-
-  # Reconcile series and drop patches removed upstream
+  # Reconcile series if upstream touched it
   if git ls-files -u -- series | grep -q . || ! git diff --quiet "$base..$upstream_sha" -- series; then
     rebuild_series "$orig_head"
   fi
   prune_dropped_upstream_patches
+  resolve_conflicts merge "$orig_head" || true
 
   unresolved=$(git diff --name-only --diff-filter=U)
   if [ -n "$unresolved" ]; then
     echo "::error::merge conflicts that need a human: $(paste -sd' ' <<<"$unresolved")" >&2
-    exit 1
+    return 1
   fi
 
-  git commit --no-verify -q -m "Merge $ref ($new_commits commits)"
+  git -c core.hooksPath=/dev/null commit --no-verify -q -m "Merge $ref ($new_commits commits)"
   sync_missing_release_changelog
+  push_args=()
+  return 0
+}
+
+push_args=()
+if [ "$mode" = rebase ]; then
+  if ! run_rebase; then
+    if [ "$requested_mode" = auto ]; then
+      echo '::warning::rebase encountered a non-mechanical conflict; trying safe merge fallback' >&2
+      mode='merge'
+      run_merge || exit 1
+    else
+      echo '::error::rebase aborted due to conflict (resolve locally with: bash legacy/sync-upstream.sh upstream/main)' >&2
+      exit 1
+    fi
+  fi
+else
+  run_merge || exit 1
 fi
 
 if [ "$do_push" = true ]; then
