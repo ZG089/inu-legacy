@@ -964,7 +964,7 @@ object DrawerHelper {
         drawerCard = null
         fadeView = null
         updateLayout = null
-        menuDrawableRef = null
+        menuDrawables.clear()
         dismissStatusPopup()
     }
 }
