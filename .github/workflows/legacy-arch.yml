@@ -12,6 +12,15 @@ on:
       rust_target:
         required: true
         type: string
+      # set by legacy.yml when this run will publish a release: turns the builds-channel post into a release post
+      release:
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        required: false
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -248,6 +257,8 @@ jobs:
           MTPROTO_SESSION: ${{ secrets.MTPROTO_SESSION }}
           GH_TOKEN: ${{ github.token }}
           TARGET_ABI: ${{ inputs.abi }}
+          RELEASE_REQUESTED: ${{ inputs.release }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
           APK_DIR: apks
           POSTED_META_OUT: posted-meta/posted-${{ inputs.abi }}.json
         run: pnpm exec tsx legacy/telegram-notify.ts

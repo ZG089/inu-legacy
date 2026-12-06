@@ -76,6 +76,8 @@ jobs:
     with:
       abi: ${{ matrix.abi }}
       rust_target: ${{ matrix.rust_target }}
+      release: ${{ inputs.release || inputs.release_tag != '' }}
+      release_tag: ${{ inputs.release_tag }}
     secrets: inherit
 
   release:
