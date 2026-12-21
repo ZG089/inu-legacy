@@ -66,6 +66,12 @@ object UpdateHelper {
     }
 
     fun getVersionInfoString(): String {
+        val upstreamBuild = LocaleController.getString(R.string.InuUpstreamBaseBuild).trim()
+        val inuBase = if (upstreamBuild.isNotEmpty() && upstreamBuild != "0") {
+            "$stockVersionName-$upstreamBuild"
+        } else {
+            stockVersionName
+        }
         return LocaleController.formatString(
             R.string.InuVersion,
             packageInfo.versionCode,
@@ -73,7 +79,8 @@ object UpdateHelper {
             BuildConfig.STOCK_VERSION_CODE,
             LocaleController.getString(
                 if (BuildConfig.INU_PLUGINLESS) R.string.InuBuildPluginless else R.string.InuBuildFull
-            )
+            ),
+            inuBase
         )
     }
 
@@ -695,7 +702,7 @@ object UpdateHelper {
                         callback(null)
                         return@runOnUIThread
                     }
-                    val messages = resp.messages.filter { it.rich_message != null }.sortedByDescending { it.id }
+                    val messages = resp.messages.sortedByDescending { it.id }
                     if (messages.isEmpty()) {
                         callback(emptyList())
                         return@runOnUIThread
@@ -1113,13 +1120,13 @@ object UpdateHelper {
             val conn = url.openConnection() as HttpURLConnection
             conn.connectTimeout = 10000
             conn.readTimeout = 10000
-            conn.setRequestProperty("User-Agent", "Inugram-Android")
+            conn.setRequestProperty("User-Agent", "InuLegacy-Android")
             conn.setRequestProperty("Accept", "application/vnd.github.v3+json")
             if (conn.responseCode != 200) return emptyList()
             val text = conn.inputStream.bufferedReader().use { it.readText() }
             val array = JSONArray(text)
             val list = mutableListOf<Release>()
-            val verRe = Regex("""(?:\.|\b|-)(\d+)(?:-legacy)?$""")
+            val verRe = Regex("""(?:\.|\b|-)(\d+)(?:-legacy(?:\.\d+)?)?$""")
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 val tag = obj.optString("tag_name", "")
@@ -1147,8 +1154,9 @@ object UpdateHelper {
             }
         }
 
+        val mdLinkRe = Regex("""\[([^\]]+)]\([^)]+\)""")
         for (line in body.lines()) {
-            val trimmed = line.trim()
+            val trimmed = mdLinkRe.replace(line.trim(), "$1")
             if (trimmed.isEmpty()) {
                 flushList()
                 continue
@@ -1415,7 +1423,7 @@ object UpdateHelper {
     }
 
     private fun extractChangelog(msg: TLRPC.Message, variant: String): TL_iv.RichMessage {
-        val rich = msg.rich_message ?: return markdownToRichMessage(msg.message.orEmpty())
+        val rich = msg.rich_message ?: return markdownToRichMessage(extractPostChanges(msg.message.orEmpty()))
         var skipping = false
         val blocks = rich.blocks.orEmpty().filterIsInstance<TL_iv.pageBlockDetails>().firstOrNull()?.blocks.orEmpty().filterTo(ArrayList()) {
             if (it is TL_iv.pageBlockHeading2) {
@@ -1428,6 +1436,29 @@ object UpdateHelper {
             photos = rich.photos
             documents = rich.documents
         }
+    }
+
+    private fun extractPostChanges(raw: String): String {
+        val lines = raw.lines()
+        val changeHeaderRe = Regex("""^(?:🔄\s*Synced from upstream|✨\s*Fork changes|📝\s*(?:Fork commits|Merged commits|Commits))\s*\(\d+\)\s*$""")
+        val out = ArrayList<String>()
+        var inSection = false
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (changeHeaderRe.matches(trimmed)) {
+                inSection = true
+                out.add("## $trimmed")
+                continue
+            }
+            if (inSection) {
+                if (trimmed.startsWith("• ") || trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+                    out.add("- " + trimmed.substring(2).trim())
+                } else if (trimmed.isEmpty()) {
+                    inSection = false
+                }
+            }
+        }
+        return if (out.isNotEmpty()) out.joinToString("\n") else raw
     }
 
     private fun isReleasePost(msg: TLRPC.Message): Boolean =
