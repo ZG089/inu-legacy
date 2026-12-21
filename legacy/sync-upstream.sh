@@ -119,23 +119,32 @@ rebuild_series() {
   git add series
 }
 
-# Syncs any missing release notes for UPSTREAM_TAG into changelogs/ without creating a second push.
+# Syncs any missing release notes for UPSTREAM_TAG into changelogs/ and updates InuUpstreamBaseBuild.
 sync_missing_release_changelog() {
-  local tag=${UPSTREAM_TAG:-} build_num out
+  local tag=${UPSTREAM_TAG:-} build_num out changed=false
   [ -n "$tag" ] || return 0
   command -v gh >/dev/null 2>&1 || return 0
   build_num=$(sed -nE 's/.*-([0-9]+)$/\1/p' <<<"$tag")
   [ -n "$build_num" ] || return 0
   out="changelogs/${build_num}.md"
-  if [ -s "$out" ]; then
-    return 0
+  if [ ! -s "$out" ]; then
+    mkdir -p changelogs
+    if gh release view "$tag" -R teidesu/inugram --json body --jq '.body // ""' > "$out" 2>/dev/null && [ -s "$out" ]; then
+      git add "$out"
+      changed=true
+    else
+      rm -f "$out"
+    fi
   fi
-  mkdir -p changelogs
-  if gh release view "$tag" -R teidesu/inugram --json body --jq '.body // ""' > "$out" 2>/dev/null && [ -s "$out" ]; then
-    git add "$out"
-    git commit --no-verify -q -m "sync: add changelog for ${tag}"
-  else
-    rm -f "$out"
+  if [ -f src/res/values/strings_inu.xml ] && grep -q 'name="InuUpstreamBaseBuild"' src/res/values/strings_inu.xml; then
+    sed -i -E "s/(name=\"InuUpstreamBaseBuild\"[^>]*>)[0-9]*(<\/string>)/\1${build_num}\2/" src/res/values/strings_inu.xml
+    if ! git diff --quiet -- src/res/values/strings_inu.xml; then
+      git add src/res/values/strings_inu.xml
+      changed=true
+    fi
+  fi
+  if [ "$changed" = true ]; then
+    git commit --no-verify -q -m "sync: update changelog and base version for ${tag}"
   fi
 }
 
