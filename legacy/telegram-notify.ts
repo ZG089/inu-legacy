@@ -39,6 +39,16 @@ interface CommitEntry {
   subject: string
 }
 
+interface CommitList {
+  entries: CommitEntry[]
+  total: number
+}
+
+interface CommitBreakdown {
+  upstream: CommitList
+  fork: CommitList
+}
+
 interface RunContext {
   repo: string
   repoUrl: string
@@ -52,6 +62,7 @@ interface RunContext {
   releasePublished: boolean
   releaseTag: string
   releaseUrl: string
+  upstreamBase: string
   statusLine: string
   targetAbi: string
 }
@@ -265,14 +276,45 @@ async function resolveStatusLine(
   return problem ? parts.join(' • ') : ''
 }
 
-async function resolveBaseSha(
+async function resolveUpstreamInfo(
+  headSha: string,
+  ghToken: string,
+): Promise<{ tag: string, headSha: string }> {
+  interface GhRelease { tag_name: string }
+  const upstreamHeadSha = (() => {
+    try {
+      execFileSync('git', ['fetch', '--no-tags', '--quiet', 'https://github.com/teidesu/inugram.git', 'main'], {
+        stdio: ['ignore', 'ignore', 'ignore'],
+        timeout: 15000,
+      })
+      const fetched = git(['rev-parse', '-q', '--verify', 'FETCH_HEAD^{commit}']) ?? ''
+      return fetched ? (git(['merge-base', fetched, headSha]) ?? '') : ''
+    } catch {
+      return ''
+    }
+  })()
+
+  const changelogFiles = (git(['ls-tree', '--name-only', headSha, 'changelogs/']) ?? '')
+    .split('\n')
+    .map(f => Number(f.replace(/^changelogs\/(\d+)\.md$/, '$1')))
+    .filter(n => Number.isFinite(n) && n > 0)
+    .sort((a, b) => b - a)
+  const maxBuild = changelogFiles[0]
+
+  const releases = await fetchGitHubJson<GhRelease[]>('/repos/teidesu/inugram/releases?per_page=10', ghToken)
+  const matchedTag = maxBuild ? releases?.find(r => r.tag_name.endsWith(`-${maxBuild}`))?.tag_name : undefined
+  const releaseTag = matchedTag ?? releases?.[0]?.tag_name ?? ''
+  return { tag: releaseTag || (maxBuild ? `Inugram #${maxBuild}` : ''), headSha: upstreamHeadSha }
+}
+
+async function resolveAnchorAndOldBase(
   repo: string,
   sha: string,
   runId: string,
   ghToken: string,
   isRelease: boolean,
   releaseTag: string,
-): Promise<string> {
+): Promise<{ anchor: string, oldBase: string }> {
   const explicitBase = process.env.BASE_SHA || ''
   const validBase = isValidCommit(explicitBase) ? explicitBase : ''
   const fallbackRaw = process.env.FALLBACK_BASE_SHA || ''
@@ -288,10 +330,12 @@ async function resolveBaseSha(
     ?.find(r => String(r.id) !== runId && r.conclusion === 'success' && r.head_sha !== sha && isValidCommit(r.head_sha) && isAncestor(r.head_sha, sha))
     ?.head_sha ?? ''
 
-  if (validBase) {
-    const anchor = isAncestor(validBase, sha) ? validBase : (git(['merge-base', validBase, sha]) ?? '')
+  const candidateOld = validBase || fallback
+  if (candidateOld) {
+    const anchor = isAncestor(candidateOld, sha) ? candidateOld : (git(['merge-base', candidateOld, sha]) ?? '')
     if (anchor) {
-      return lastGreen && isAncestor(lastGreen, anchor) ? lastGreen : anchor
+      const effectiveAnchor = lastGreen && isAncestor(lastGreen, anchor) ? lastGreen : anchor
+      return { anchor: effectiveAnchor, oldBase: candidateOld }
     }
   }
 
@@ -300,29 +344,73 @@ async function resolveBaseSha(
     const releases = await fetchGitHubJson<GhRelease[]>(`/repos/${repo}/releases?per_page=5`, ghToken)
     const prevTag = releases?.find(r => r.tag_name !== releaseTag)?.tag_name
     const prevSha = prevTag ? (git(['rev-parse', '-q', '--verify', `refs/tags/${prevTag}^{commit}`]) ?? '') : ''
-    if (prevSha) return prevSha
+    if (prevSha) {
+      const anchor = isAncestor(prevSha, sha) ? prevSha : (git(['merge-base', prevSha, sha]) ?? '')
+      if (anchor) return { anchor, oldBase: prevSha }
+    }
   }
 
-  return lastGreen || fallback
+  return { anchor: lastGreen, oldBase: lastGreen }
 }
 
-function getCommits(baseSha: string, headSha: string, maxCommits = 25, maxSubject = 80): { entries: CommitEntry[], total: number } {
-  let raw = ''
-  if (baseSha && isValidCommit(baseSha)) {
-    raw = git(['log', '--no-merges', '--abbrev=8', '--format=%h%x09%s', `${baseSha}..${headSha}`]) ?? ''
-  }
-  if (!raw) {
-    raw = git(['log', '-n', '1', '--abbrev=8', '--format=%h%x09%s', headSha]) ?? `${headSha.slice(0, 8)}\tcommit ${headSha.slice(0, 8)}`
+function readCommitRange(
+  range: string,
+  excludeSubjects: Set<string>,
+  rebasedFullShas: Set<string>,
+  maxCommits = 25,
+  maxSubject = 80,
+): CommitList {
+  const raw = git(['log', '--no-merges', '--format=%H%x09%h%x09%s', range]) ?? ''
+  if (!raw) return { entries: [], total: 0 }
+
+  const filtered = raw.split('\n').filter(Boolean).map((line) => {
+    const [fullHash, shortHash, ...rest] = line.split('\t')
+    return { fullHash, shortHash, subject: rest.join('\t') }
+  }).filter(c => !rebasedFullShas.has(c.fullHash) && !excludeSubjects.has(c.subject.trim()))
+
+  const entries = filtered.slice(0, maxCommits).map((c) => {
+    const subject = c.subject.length > maxSubject ? `${c.subject.slice(0, maxSubject - 1)}…` : c.subject
+    return { hash: c.shortHash, subject }
+  })
+  return { entries, total: filtered.length }
+}
+
+function getCommitBreakdown(
+  anchor: string,
+  oldBase: string,
+  upstreamHeadSha: string,
+  headSha: string,
+): CommitBreakdown {
+  if (!anchor || !isValidCommit(anchor)) {
+    const fallbackRaw = git(['log', '-n', '1', '--abbrev=8', '--format=%h%x09%s', headSha]) ?? `${headSha.slice(0, 8)}\tcommit ${headSha.slice(0, 8)}`
+    const [hash, ...rest] = fallbackRaw.split('\t')
+    return {
+      upstream: { entries: [], total: 0 },
+      fork: { entries: [{ hash, subject: rest.join('\t') }], total: 1 },
+    }
   }
 
-  const lines = raw.split('\n').filter(Boolean)
-  const entries = lines.slice(0, maxCommits).map((line) => {
-    const [hash, ...rest] = line.split('\t')
-    let subject = rest.join('\t')
-    if (subject.length > maxSubject) subject = `${subject.slice(0, maxSubject - 1)}…`
-    return { hash, subject }
-  })
-  return { entries, total: lines.length }
+  const rebasedFullShas = new Set<string>()
+  const excludeSubjects = new Set<string>()
+  const forkBase = upstreamHeadSha && isValidCommit(upstreamHeadSha) && isAncestor(anchor, upstreamHeadSha)
+    ? upstreamHeadSha
+    : anchor
+  if (oldBase && isValidCommit(oldBase) && !isAncestor(oldBase, headSha)) {
+    const cherryArgs = forkBase !== anchor ? ['cherry', oldBase, headSha, forkBase] : ['cherry', oldBase, headSha]
+    const cherry = git(cherryArgs) ?? ''
+    for (const line of cherry.split('\n')) {
+      if (line.startsWith('- ')) rebasedFullShas.add(line.slice(2).trim())
+    }
+    const prevSubjects = git(['log', '--no-merges', '--format=%s', `${anchor}..${oldBase}`]) ?? ''
+    for (const s of prevSubjects.split('\n')) {
+      if (s.trim()) excludeSubjects.add(s.trim())
+    }
+  }
+
+  return {
+    upstream: forkBase !== anchor ? readCommitRange(`${anchor}..${forkBase}`, new Set(), new Set()) : { entries: [], total: 0 },
+    fork: readCommitRange(`${forkBase}..${headSha}`, excludeSubjects, rebasedFullShas),
+  }
 }
 
 async function resolveChannelBaseUrl(tg: TelegramClient | null, rawChatId: string, botToken?: string): Promise<string> {
@@ -377,6 +465,10 @@ function formatArchPost(abi: Abi, apks: ApkInfo[], ctx: RunContext) {
   const runText = ctx.runNumber ? `#${ctx.runNumber}` : 'Workflow Run'
   const mdMeta = [`🧬 **Commit:** [${ctx.shortSha}](${ctx.commitUrl})`, `⚙️ **CI Run:** [${runText}](${ctx.runUrl})`]
   const htmlMeta = [`🧬 <b>Commit:</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a>`, `⚙️ <b>CI Run:</b> <a href="${ctx.runUrl}">${html.escape(runText)}</a>`]
+  if (ctx.upstreamBase) {
+    mdMeta.push(`🧩 **Inugram Base:** \`${ctx.upstreamBase}\``)
+    htmlMeta.push(`🧩 <b>Inugram Base:</b> <code>${html.escape(ctx.upstreamBase)}</code>`)
+  }
 
   const attachments: Record<string, InputRichMessageMedia> = {}
   const docLines: string[] = []
@@ -413,7 +505,25 @@ function formatArchPost(abi: Abi, apks: ApkInfo[], ctx: RunContext) {
   }
 }
 
-function formatMainPost(ctx: RunContext, postedArches: PostedArchRecord[], commits: { entries: CommitEntry[], total: number }) {
+function formatCommitSection(
+  title: string,
+  list: CommitList,
+  repoUrl: string,
+): { md: string, html: string } {
+  const mdLines = list.entries.map(c => `- [${c.hash}](${repoUrl}/commit/${c.hash}) • ${c.subject}`)
+  const htmlLines = list.entries.map(c => `• <a href="${repoUrl}/commit/${c.hash}">${c.hash}</a> — ${html.escape(c.subject)}`)
+  if (list.total > list.entries.length) {
+    const more = list.total - list.entries.length
+    mdLines.push(`- … and ${more} more`)
+    htmlLines.push(`• … and ${more} more`)
+  }
+  return {
+    md: `<details><summary>${title} (${list.total})</summary>\n\n${mdLines.join('\n')}\n</details>`,
+    html: `<b>${title} (${list.total})</b>\n<blockquote expandable>${htmlLines.join('\n')}</blockquote>`,
+  }
+}
+
+function formatMainPost(ctx: RunContext, postedArches: PostedArchRecord[], commits: CommitBreakdown) {
   const ordered = [...postedArches].sort((a, b) => SUMMARY_ORDER_ABIS.indexOf(a.abi) - SUMMARY_ORDER_ABIS.indexOf(b.abi))
   const runText = ctx.runNumber ? `#${ctx.runNumber}` : 'Workflow Run'
   const archNames = ordered.length > 0
@@ -425,6 +535,10 @@ function formatMainPost(ctx: RunContext, postedArches: PostedArchRecord[], commi
   if (ctx.isRelease) {
     mdMeta.unshift(`🧬 **Commit:** [${ctx.shortSha}](${ctx.commitUrl})`)
     htmlMeta.unshift(`🧬 <b>Commit:</b> <a href="${ctx.commitUrl}">${ctx.shortSha}</a>`)
+  }
+  if (ctx.upstreamBase) {
+    mdMeta.push(`🧩 **Inugram Base:** \`${ctx.upstreamBase}\``)
+    htmlMeta.push(`🧩 <b>Inugram Base:</b> <code>${html.escape(ctx.upstreamBase)}</code>`)
   }
   if (ordered.length === 0) {
     mdMeta.push(`🎯 **Targets:** \`${archNames}\``)
@@ -454,12 +568,13 @@ function formatMainPost(ctx: RunContext, postedArches: PostedArchRecord[], commi
     htmlBuilds = `📦 <b>Builds</b>\n<blockquote>${htmlBlocks.join('\n\n')}</blockquote>`
   }
 
-  const mdCommitLines = commits.entries.map(c => `- [${c.hash}](${ctx.repoUrl}/commit/${c.hash}) • ${c.subject}`)
-  const htmlCommitLines = commits.entries.map(c => `• <a href="${ctx.repoUrl}/commit/${c.hash}">${c.hash}</a> — ${html.escape(c.subject)}`)
-  if (commits.total > commits.entries.length) {
-    const more = commits.total - commits.entries.length
-    mdCommitLines.push(`- … and ${more} more`)
-    htmlCommitLines.push(`• … and ${more} more`)
+  const sections: Array<{ md: string, html: string }> = []
+  if (commits.upstream.total > 0) {
+    sections.push(formatCommitSection('🔄 Synced from upstream', commits.upstream, ctx.repoUrl))
+  }
+  if (commits.fork.total > 0) {
+    const label = commits.upstream.total > 0 ? '✨ Fork changes' : '📝 Commits'
+    sections.push(formatCommitSection(label, commits.fork, ctx.repoUrl))
   }
 
   const mdHeadline = ctx.isRelease
@@ -475,14 +590,14 @@ function formatMainPost(ctx: RunContext, postedArches: PostedArchRecord[], commi
       ctx.statusLine ? `📢 **Status**\n\n${ctx.statusLine}` : '',
       mdMeta.join(' • '),
       mdBuilds,
-      `<details><summary>📝 Merged commits (${commits.total})</summary>\n\n${mdCommitLines.join('\n')}\n</details>`,
+      ...sections.map(s => s.md),
     ].filter(Boolean).join('\n\n'),
     html: [
       htmlHeadline,
       ctx.statusLine ? `📢 <b>Status</b>\n${html.escape(ctx.statusLine)}` : '',
       htmlMeta.join(' • '),
       htmlBuilds,
-      `📝 <b>Merged commits (${commits.total})</b>\n<blockquote expandable>${htmlCommitLines.join('\n')}</blockquote>`,
+      ...sections.map(s => s.html),
     ].filter(Boolean).join('\n\n'),
   }
 }
@@ -599,6 +714,8 @@ async function main() {
     ? ''
     : await resolveStatusLine(repo, runId, ghToken, targetAbi, isRelease, releaseResult)
 
+  const upstreamInfo = await resolveUpstreamInfo(sha, ghToken)
+
   const ctx: RunContext = {
     repo,
     repoUrl: `${serverUrl}/${repo}`,
@@ -612,6 +729,7 @@ async function main() {
     releasePublished: isRelease && releaseResult === 'success' && Boolean(releaseTag),
     releaseTag,
     releaseUrl: `${serverUrl}/${repo}/releases/tag/${releaseTag}`,
+    upstreamBase: upstreamInfo.tag,
     statusLine,
     targetAbi,
   }
@@ -623,8 +741,11 @@ async function main() {
   }
 
   const storedArches = postedMetaDir ? await loadPostedMetaDir(postedMetaDir) : []
-  const baseSha = postMode === 'arch' ? '' : await resolveBaseSha(repo, sha, runId, ghToken, isRelease, releaseTag)
-  const commits = postMode === 'arch' ? { entries: [], total: 0 } : getCommits(baseSha, sha)
+  const commits: CommitBreakdown = postMode === 'arch'
+    ? { upstream: { entries: [], total: 0 }, fork: { entries: [], total: 0 } }
+    : await resolveAnchorAndOldBase(repo, sha, runId, ghToken, isRelease, releaseTag).then(({ anchor, oldBase }) =>
+        getCommitBreakdown(anchor, oldBase, upstreamInfo.headSha, sha),
+      )
   const keyboardRows = buildKeyboardRows(ctx)
 
   if (dryRun) {
