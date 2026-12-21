@@ -7,7 +7,7 @@
     <string name="InuNavigationDrawer">Бічна панель (Drawer)</string>
     <string name="InuDrawerBackGesture">Відкривати панель жестом «Назад»</string>
     <string name="InuDrawerBackGestureInfo">Свайп назад від лівого краю списку чатів відкриває бічну панель замість виходу з додатка.</string>
-    <string name="InuSettings">Налаштування Inugram</string>
+    <string name="InuSettings">Налаштування InuLegacy</string>
     <string name="InuSettingNotFound">Це налаштування недоступне в цій версії Inugram</string>
     <string name="InuSettingsInfo">що робить цей песик?</string>
     <string name="InuExperimental">Експериментальне</string>
@@ -564,7 +564,7 @@
     <string name="InuCodeLanguage">Мова коду</string>
     <string name="InuBuildFull">Повна</string>
     <string name="InuBuildPluginless">Без плагінів</string>
-    <string name="InuVersion">Inugram v%1$s (%4$s, на основі %2$s, збірка %3$s)</string>
+    <string name="InuVersion">InuLegacy v%1$s (%4$s, Inugram %5$s, Telegram %2$s, збірка %3$s)</string>
     <string name="InuSearchFilter">Фільтр за типом медіа</string>
     <string name="InuSearchFilterPhotos">Фото</string>
     <string name="InuSearchFilterVideos">Відео</string>

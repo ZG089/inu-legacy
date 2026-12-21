@@ -2,7 +2,7 @@
 <resources>
     <string name="InuOpenInDiscussion">在讨论中打开</string>
     <string name="InuBanUserConfirm">将 %1$s 从本群封禁？</string>
-    <string name="InuSettings">Inugram 设置</string>
+    <string name="InuSettings">InuLegacy 设置</string>
     <string name="InuSettingNotFound">此版本的 Inugram 不支持该设置</string>
     <string name="InuSettingsInfo">汪汪在干啥？</string>
     <string name="InuExperimental">实验性</string>
@@ -474,7 +474,7 @@
     <string name="InuFormattingPopupDivider">——————</string>
     <string name="InuCut">剪切</string>
     <string name="InuCodeLanguage">代码语言</string>
-    <string name="InuVersion">Inugram v%1$s (%4$s, 基于 %2$s, 构建 %3$s)</string>
+    <string name="InuVersion">InuLegacy v%1$s (%4$s, Inugram %5$s, Telegram %2$s, 构建 %3$s)</string>
     <string name="InuBuildFull">完整版</string>
     <string name="InuBuildPluginless">无插件版</string>
 

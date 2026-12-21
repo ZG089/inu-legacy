@@ -2,7 +2,7 @@
 <resources>
     <string name="InuOpenInDiscussion">Открыть в обсуждении</string>
     <string name="InuBanUserConfirm">Заблокировать %1$s в этой группе?</string>
-    <string name="InuSettings">Настройки Inugram</string>
+    <string name="InuSettings">Настройки InuLegacy</string>
     <string name="InuSettingNotFound">Эта настройка недоступна в этой версии Inugram</string>
     <string name="InuSettingsInfo">Что делает эта собачонка?</string>
     <string name="InuExperimental">Экспериментальное</string>
@@ -477,7 +477,7 @@
     <string name="InuFormattingPopupDivider">——————</string>
     <string name="InuCut">Вырезать</string>
     <string name="InuCodeLanguage">Язык кода</string>
-    <string name="InuVersion">Inugram v%1$s (%4$s, на основе %2$s, сборка %3$s)</string>
+    <string name="InuVersion">InuLegacy v%1$s (%4$s, Inugram %5$s, Telegram %2$s, сборка %3$s)</string>
     <string name="InuBuildFull">Полная</string>
     <string name="InuBuildPluginless">Без плагинов</string>
 

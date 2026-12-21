@@ -7,7 +7,7 @@
     <string name="InuNavigationDrawer">Gezinme menüsü</string>
     <string name="InuDrawerBackGesture">Geri hareketiyle yan menüyü aç</string>
     <string name="InuDrawerBackGestureInfo">Sohbet listesinin sol kenarından sağa kaydırmak, uygulamadan çıkmak yerine yan menüyü açar.</string>
-    <string name="InuSettings">Inugram Ayarları</string>
+    <string name="InuSettings">InuLegacy Ayarları</string>
     <string name="InuSettingNotFound">Bu ayar Inugram\'ın bu sürümünde mevcut değil</string>
     <string name="InuSettingsInfo">ne yapıyor bu köpek?</string>
     <string name="InuExperimental">Deneysel</string>
@@ -584,7 +584,7 @@
     <string name="InuFormattingPopupDivider">——————</string>
     <string name="InuCut">Kes</string>
     <string name="InuCodeLanguage">Kod dili</string>
-    <string name="InuVersion">Inugram v%1$s (%4$s, %2$s tabanlı, derleme %3$s)</string>
+    <string name="InuVersion">InuLegacy v%1$s (%4$s, Inugram %5$s, Telegram %2$s, derleme %3$s)</string>
     <string name="InuBuildFull">Tam</string>
     <string name="InuBuildPluginless">Eklentisiz</string>
 
